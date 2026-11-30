@@ -1,31 +1,31 @@
-# work-atlas -- scan project directories and generate architecture, domain and
+# Mimir -- scan project directories and generate architecture, domain and
 # dependency documentation
 #
 # SPDX-License-Identifier: MIT
 # Copyright © 2026 Josep Bigorra <jjbigorra@gmail.com>
 
 [package]
-name = "work-atlas"
-version = "0.5.0"
+name = "mimir"
+version = "0.6.0"
 edition = "2024"
 rust-version = "1.92"
 license = "MIT"
 authors = ["Josep Bigorra <jjbigorra@gmail.com>"]
-description = "Scan project directories and generate architecture, domain and dependency documentation, diagrams, glossary and videos"
-repository = "https://github.com/jjba23/work-atlas"
-homepage = "https://github.com/jjba23/work-atlas"
-documentation = "https://github.com/jjba23/work-atlas#readme"
+description = "Mimir: scan project directories and generate a browsable atlas of architecture, dependencies, domain language, diagrams and videos"
+repository = "https://github.com/jjba23/mimir"
+homepage = "https://github.com/jjba23/mimir"
+documentation = "https://github.com/jjba23/mimir#readme"
 readme = "README.org"
 keywords = ["documentation", "static-analysis", "architecture", "diagrams", "atlas"]
 categories = ["command-line-utilities", "development-tools"]
 publish = false
 
 [lib]
-name = "work_atlas"
+name = "mimir"
 path = "src/lib.rs"
 
 [[bin]]
-name = "work-atlas"
+name = "mimir"
 path = "src/main.rs"
 
 [dependencies]

@@ -1,5 +1,5 @@
 #
-# spec file for package work-atlas
+# spec file for package mimir
 #
 # Copyright (c) 2026 SUSE LLC and contributors
 #
@@ -15,19 +15,19 @@
 # Please submit bugfixes or comments via http://bugs.opensuse.org/
 #
 
-Name:           work-atlas
+Name:           mimir
 Version:        0.5.0
 Release:        0
 Summary:        Generate architecture, domain and dependency documentation from projects
 License:        MIT
-URL:            https://github.com/jjba23/work-atlas
+URL:            https://github.com/jjba23/mimir
 Source0:        %{name}-%{version}.tar.gz
 BuildRequires:  cargo
 BuildRequires:  gcc
 BuildRequires:  rust
 
 %description
-work-atlas reads a directory of projects and writes, as Markdown, styled HTML,
+Mimir reads a directory of projects and writes, as Markdown, styled HTML,
 Mermaid diagrams, SVG images and videos, what each project is: its modules and
 public API, its dependencies and their version drift, its architecture and
 design patterns, its external systems and domain language, and the relations
@@ -50,7 +50,7 @@ explainer videos, and without them every page is still written.
 # `cargo build' fetches crates.io, which an OBS build cannot reach: vendor the
 # registry (the cargo_vendor service, or cargo vendor plus a .cargo/config.toml
 # source replacement) and add --offline to this command and to %check.
-cargo build --release --locked --bin work-atlas
+cargo build --release --locked --bin mimir
 
 %check
 # rpm 4.20 and later extract into a per-package build directory and leave the
@@ -74,7 +74,7 @@ scripts/install.sh --prefix /usr --destdir %{buildroot} --no-build
 %files
 %license %{_datadir}/licenses/%{name}/LICENSE
 %{_datadir}/doc/%{name}
-%{_bindir}/work-atlas
+%{_bindir}/mimir
 
 %changelog
 * Mon Nov 30 2026 Josep Bigorra <jjbigorra@gmail.com> - 0.5.0

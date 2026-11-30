@@ -1,5 +1,5 @@
 //! Manifest- and text-driven extractors: dependencies, external systems, hosts, configuration, delivery pipeline,
-//! decisions and documentation language. Port of the matching parts of `workatlas/deep.py`.
+//! decisions and documentation language. Port of the matching parts of `mimir/deep.py`.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::LazyLock;

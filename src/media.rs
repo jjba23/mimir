@@ -1,6 +1,6 @@
 //! Slide-based explainer videos: HTML slides → headless Chrome screenshots → ffmpeg.
 //!
-//! Port of `workatlas/media.py`. Every video is built in its own temporary directory with its own Chrome profile, so
+//! Port of `mimir/media.py`. Every video is built in its own temporary directory with its own Chrome profile, so
 //! videos can be rendered in parallel. Failures (no Chrome, Chrome crashes, ffmpeg errors) never panic: a video that
 //! cannot be produced is simply not counted.
 
@@ -40,7 +40,7 @@ background:radial-gradient(circle at 20% 10%,#312e81,#0b1120 60%)}
 .k{display:inline-block;margin:6px 10px 6px 0;padding:8px 18px;border-radius:999px;background:#1e293b;border:1px solid #334155;font-size:22px}
 .big{font-size:84px;font-weight:700;color:#fff}.row{display:flex;gap:56px}.foot{position:absolute;bottom:24px;right:40px;color:#64748b;font-size:18px}
 svg{max-width:100%;max-height:560px}</style><body><div class=s>";
-const SLIDE_TAIL: &str = "</div><div class=foot>Work Atlas</div></body>";
+const SLIDE_TAIL: &str = "</div><div class=foot>Mimir</div></body>";
 
 /// One slide: HTML body and how many seconds it stays on screen.
 pub type Slide = (String, f64);
@@ -125,7 +125,7 @@ impl TempDir {
             .duration_since(UNIX_EPOCH)
             .map_or(0, |d| d.subsec_nanos());
         let dir = std::env::temp_dir().join(format!(
-            "workatlas-{}-{nanos}-{}",
+            "mimir-{}-{nanos}-{}",
             std::process::id(),
             COUNTER.fetch_add(1, Ordering::Relaxed)
         ));
@@ -300,7 +300,7 @@ pub fn overview_slides(projects: &[Project], edges: &[Edge], terms: &Terms) -> V
     vec![
         (
             format!(
-                "<h1>Work Atlas</h1><h2>{} projects · {} lines of code</h2><ul>{kinds}</ul>",
+                "<h1>Mimir</h1><h2>{} projects · {} lines of code</h2><ul>{kinds}</ul>",
                 projects.len(),
                 thousands(loc)
             ),
@@ -367,7 +367,7 @@ mod tests {
         let h = slide_html("<h1>x</h1>");
         assert!(h.starts_with("<!doctype html><meta charset=utf-8><style>"));
         assert!(h.contains("html,body{margin:0;width:1280px"));
-        assert!(h.contains("<div class=s><h1>x</h1></div><div class=foot>Work Atlas</div>"));
+        assert!(h.contains("<div class=s><h1>x</h1></div><div class=foot>Mimir</div>"));
     }
 
     #[test]

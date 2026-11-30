@@ -1,4 +1,4 @@
-//! work-atlas: scan project directories and generate architecture, domain and dependency documentation.
+//! Mimir: scan project directories and generate architecture, domain and dependency documentation.
 //!
 //! Pipeline: [`analyze`] (per project, in parallel) → [`deep`]/[`lisp`] extractors → [`render`] (pure markdown/diagram
 //! generation into a [`model::Site`]) → [`html`] (writes pages, assets and the search index) → optional [`media`] videos.

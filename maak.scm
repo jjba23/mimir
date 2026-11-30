@@ -1,4 +1,4 @@
-;; work-atlas
+;; Mimir
 ;;
 ;; SPDX-License-Identifier: MIT
 ;; Copyright © Josep Bigorra <jjbigorra@gmail.com>
@@ -60,7 +60,7 @@
 
 ;; ---- What this repository calls things ------------------------------------
 
-(define package-name "work-atlas")
+(define package-name "mimir")
 
 ;; The file the version is written by hand in, and the pattern that finds it
 ;; there -- the first group is the version.  #f when the repository keeps no
@@ -77,7 +77,7 @@
     ("default.nix" . "version[ \\t]*=[ \\t]*\"([0-9]+\\.[0-9]+\\.[0-9]+)\"")
     ("guix.scm" . "\\(version \"([0-9]+\\.[0-9]+\\.[0-9]+)\"")
     ("packaging/arch/PKGBUILD" . "pkgver=([0-9]+\\.[0-9]+\\.[0-9]+)")
-    ("packaging/opensuse/work-atlas.spec" . "Version:[ \\t]+([0-9]+\\.[0-9]+\\.[0-9]+)")
+    ("packaging/opensuse/mimir.spec" . "Version:[ \\t]+([0-9]+\\.[0-9]+\\.[0-9]+)")
     ("packaging/voidlinux/template" . "version=([0-9]+\\.[0-9]+\\.[0-9]+)")))
 
 ;; The file the release notes are kept in, the level its release headings are
@@ -89,7 +89,7 @@
 ;; The Debian changelog and the distribution recipe whose %changelog is a list
 ;; of releases.  #f where the repository has neither.
 (define debian-changelog-file "packaging/debian/changelog")
-(define spec-file "packaging/opensuse/work-atlas.spec")
+(define spec-file "packaging/opensuse/mimir.spec")
 
 ;; What has to pass before the release commit is made, as tasks of this file.
 (define release-gate '("check"))

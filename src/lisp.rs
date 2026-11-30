@@ -1,5 +1,5 @@
 //! Heuristic extractors for Scheme (Guile), Emacs Lisp and Org documents (regex + paren matching, never evaluates code).
-//! Port of `workatlas/lisp.py`.
+//! Port of `mimir/lisp.py`.
 
 use std::collections::BTreeSet;
 use std::sync::LazyLock;

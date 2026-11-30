@@ -41,8 +41,8 @@ fn fixture() -> tempfile::TempDir {
 
 #[allow(clippy::unwrap_used, reason = "test helper")]
 fn run(args: &[&str]) -> u8 {
-    work_atlas::cli::run(
-        std::iter::once("work-atlas")
+    mimir::cli::run(
+        std::iter::once("mimir")
             .chain(std::iter::once("--offline"))
             .chain(args.iter().copied())
             .map(OsString::from),
@@ -80,7 +80,7 @@ fn full_run_writes_site_and_json() {
         "projects/orders.html",
         "projects/payments.html",
         "search-index.js",
-        ".work-atlas",
+        ".mimir",
     ] {
         assert!(out.join(f).exists(), "missing {f}");
     }
@@ -130,9 +130,9 @@ fn refuses_to_wipe_foreign_output_dir() {
     let t = fixture();
     let (src, out) = (t.path().join("src"), t.path().join("precious"));
     write(&out, "keep.txt", "x");
-    let r = work_atlas::cli::run(
+    let r = mimir::cli::run(
         [
-            "work-atlas",
+            "mimir",
             "--source",
             src.to_str().unwrap(),
             "--out",
@@ -148,13 +148,13 @@ fn refuses_to_wipe_foreign_output_dir() {
 #[test]
 fn media_slides_for_fixture_project() {
     let t = fixture();
-    let p = work_atlas::analyze::analyze_linked(
+    let p = mimir::analyze::analyze_linked(
         &t.path().join("src/orders"),
         &["orders".to_string(), "payments".to_string()],
     );
-    let slides = work_atlas::media::project_slides(&p);
+    let slides = mimir::media::project_slides(&p);
     assert!((2..=4).contains(&slides.len()));
     assert!(slides[0].0.contains("<h1>orders</h1>"));
-    let doc = work_atlas::media::slide_html(&slides[0].0);
+    let doc = mimir::media::slide_html(&slides[0].0);
     assert!(doc.contains("<h1>orders</h1>"));
 }

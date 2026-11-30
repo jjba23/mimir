@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# work-atlas -- read a directory of projects and write their atlas
+# Mimir -- read a directory of projects and write their atlas
 #
 # SPDX-License-Identifier: MIT
 # Copyright © 2026 Josep Bigorra <jjbigorra@gmail.com>
@@ -22,8 +22,8 @@ Usage: scripts/install.sh [--prefix DIR] [--destdir DIR] [--binary PATH]
 
   --prefix DIR   install prefix (default: /usr/local)
   --destdir DIR  staging root, as used by package recipes (or $DESTDIR)
-  --binary PATH  install this work-atlas instead of building one
-  --no-build     install the target/release/work-atlas already built
+  --binary PATH  install this mimir instead of building one
+  --no-build     install the target/release/mimir already built
 EOF
 }
 
@@ -83,9 +83,9 @@ if [[ -n "$binary" ]]; then
   [[ $binary = /* ]] || binary=$source_root/$binary
 else
   if [[ $build -eq 1 ]]; then
-    cargo build --locked --release --bin work-atlas
+    cargo build --locked --release --bin mimir
   fi
-  binary=$source_root/target/release/work-atlas
+  binary=$source_root/target/release/mimir
 fi
 
 [[ -x "$binary" ]] || {
@@ -99,12 +99,12 @@ else
   root=$prefix
 fi
 
-install -Dm755 "$binary" "$root/bin/work-atlas"
-install -Dm644 "$source_root/README.org" "$root/share/doc/work-atlas/README.org"
-install -Dm644 "$source_root/NEWS.org" "$root/share/doc/work-atlas/NEWS.org"
-install -Dm644 "$source_root/LICENSE" "$root/share/licenses/work-atlas/LICENSE"
+install -Dm755 "$binary" "$root/bin/mimir"
+install -Dm644 "$source_root/README.org" "$root/share/doc/mimir/README.org"
+install -Dm644 "$source_root/NEWS.org" "$root/share/doc/mimir/NEWS.org"
+install -Dm644 "$source_root/LICENSE" "$root/share/licenses/mimir/LICENSE"
 
-printf 'installed work-atlas to %s/bin/work-atlas\n' "$root"
-printf 'installed the documents to %s/share/doc/work-atlas\n' "$root"
+printf 'installed mimir to %s/bin/mimir\n' "$root"
+printf 'installed the documents to %s/share/doc/mimir\n' "$root"
 printf 'videos need Google Chrome and ffmpeg on PATH; without them, run\n'
-printf 'work-atlas --no-video and every page is still written\n'
+printf 'mimir --no-video and every page is still written\n'

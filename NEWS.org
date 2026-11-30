@@ -1,8 +1,24 @@
 #+title: Changelog and News 📰
 #+options: toc:nil
 
-All notable changes to work-atlas.  Changes are listed per release, and within
+All notable changes to Mimir.  Changes are listed per release, and within
 each release under what was added, changed or verified.
+
+* v0.6.0 (2026-11-30)
+
+*** Changed
+
+- *Renamed to Mimir*, after the Norse keeper of the well of wisdom.  Same
+  binary, same atlas; every place that spelled the old name spells the new one:
+  the crate and library are =mimir=, the command is =mimir=, the default output
+  is =~/Documents/mimir=, the cache is =~/.cache/mimir=, the output marker is
+  =.mimir=, the environment is =MIMIR_OFFLINE= and =MIMIR_CACHE_DIR=, the
+  openSUSE recipe is =mimir.spec=, and the repository moved to
+  =https://github.com/jjba23/mimir=.
+- *Upgrading.*  Install the =mimir= package instead of the old one.  A previous
+  =~/Documents/work-atlas= is left untouched (it is no longer the default output
+  directory); the next run writes a fresh atlas to =~/Documents/mimir=.  The
+  =WORK_ATLAS_*= variables are not read any more; use =MIMIR_*=.
 
 * v0.5.0 (2026-11-30)
 
@@ -23,7 +39,7 @@ each release under what was added, changed or verified.
   instead of two.
 
 - *Packaging for four distributions.*  =packaging/arch/PKGBUILD=, the debhelper
-  source package under =packaging/debian/=, =packaging/opensuse/work-atlas.spec=
+  source package under =packaging/debian/=, =packaging/opensuse/mimir.spec=
   with its =_service= and =rpmlintrc=, and =packaging/voidlinux/template=: all
   four stage the tree =scripts/install.sh= produces, so the recipes cannot drift
   from each other or from the installer.
@@ -80,8 +96,8 @@ each release under what was added, changed or verified.
 
 - =analyze_project= split into small documented helpers; clippy =pedantic=
   enabled and clean with =-D warnings=.
-- New =--offline= flag and =WORK_ATLAS_OFFLINE=1= skip the Mermaid download
-  (falling back to the CDN); =WORK_ATLAS_CACHE_DIR= overrides the cache
+- New =--offline= flag and =MIMIR_OFFLINE=1= skip the Mermaid download
+  (falling back to the CDN); =MIMIR_CACHE_DIR= overrides the cache
   directory.  Integration tests are hermetic.
 
 * v0.3.0 (2026-11-30)
@@ -129,7 +145,7 @@ each release under what was added, changed or verified.
 - Projects are analysed in parallel processes, pages converted and videos
   rendered in parallel; a failing project no longer aborts the run.
 - Fully type-annotated code base (TypedDict data model in
-  =workatlas/models.py=), clean under =basedpyright= (recommended mode).
+  =mimir/models.py=), clean under =basedpyright= (recommended mode).
 
 *** Fixed
 

@@ -1,4 +1,4 @@
-<!-- work-atlas -- read a directory of projects and write their atlas
+<!-- Mimir -- read a directory of projects and write their atlas
 
      SPDX-License-Identifier: MIT
      Copyright © 2026 Josep Bigorra <jjbigorra@gmail.com> -->
@@ -6,13 +6,13 @@
 <services>
   <service name="obs_scm" mode="manual">
     <param name="scm">git</param>
-    <param name="url">https://github.com/jjba23/work-atlas.git</param>
+    <param name="url">https://github.com/jjba23/mimir.git</param>
     <param name="revision">trunk</param>
     <param name="match-tag">v*</param>
     <param name="versionformat">@PARENT_TAG@</param>
     <param name="versionrewrite-pattern">v(.*)</param>
     <param name="versionrewrite-replacement">\1</param>
-    <param name="extract">packaging/opensuse/work-atlas.spec</param>
+    <param name="extract">packaging/opensuse/mimir.spec</param>
     <param name="changesgenerate">enable</param>
   </service>
 

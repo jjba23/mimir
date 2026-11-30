@@ -1,6 +1,6 @@
 //! Markdown → HTML conversion, page shell (CSS/JS), search index and writing the site to disk.
 //!
-//! Port of the HTML half of `workatlas/render.py`. Markdown is converted with `pulldown-cmark` (no external
+//! Port of the HTML half of `mimir/render.py`. Markdown is converted with `pulldown-cmark` (no external
 //! `pandoc`); the CSS/JS below are the UI and are kept byte-for-byte identical to the Python implementation.
 
 use std::collections::{BTreeSet, HashMap};
@@ -109,7 +109,7 @@ document.querySelectorAll("main table").forEach(tb=>{
 
 /// Page template; placeholders `{title}`, `{css}`, `{nav}`, `{body}`, `{prefix}`, `{js}`, `{mermaid}`.
 pub const SHELL: &str = r#"<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>{title} · Work Atlas</title><style>{css}</style></head><body>
+<title>{title} · Mimir</title><style>{css}</style></head><body>
 <nav>{nav}</nav><main>{body}</main>
 <script>var ATLAS_ROOT="{prefix}";</script><script src="{prefix}search-index.js"></script>
 <script>{js}</script>
@@ -407,7 +407,7 @@ fn nav_base(projects: &[Project], prefix: &str) -> String {
         let _ = write!(out, "<a href=\"{prefix}{href}\">{}</a>", escape(label));
     }
     let mut s = String::from(
-        "<div class=\"brand\">🗺 Work Atlas</div><input id=\"navq\" type=\"search\" placeholder=\"Search everything (press /)\"><div id=\"sres\"></div><h2>Overview</h2>",
+        "<div class=\"brand\">🗺 Mimir</div><input id=\"navq\" type=\"search\" placeholder=\"Search everything (press /)\"><div id=\"sres\"></div><h2>Overview</h2>",
     );
     for (href, label) in [
         ("index.html", "Home"),
@@ -522,11 +522,11 @@ pub fn search_index_js(entries: &[[String; 4]]) -> String {
 }
 
 /// Environment variable overriding the cache directory for the downloaded Mermaid bundle
-/// (default: `$HOME/.cache/workatlas`).
-pub const ENV_CACHE_DIR: &str = "WORK_ATLAS_CACHE_DIR";
+/// (default: `$HOME/.cache/mimir`).
+pub const ENV_CACHE_DIR: &str = "MIMIR_CACHE_DIR";
 /// Environment variable that, when set to anything but empty/`0`, skips the Mermaid download (the CDN snippet is
 /// used instead; a bundle already present in the cache is still used).
-pub const ENV_OFFLINE: &str = "WORK_ATLAS_OFFLINE";
+pub const ENV_OFFLINE: &str = "MIMIR_OFFLINE";
 /// Give up on the Mermaid download after this long.
 const CURL_TIMEOUT: Duration = Duration::from_secs(35);
 
@@ -534,7 +534,7 @@ const CURL_TIMEOUT: Duration = Duration::from_secs(35);
 fn cache_path_from(dir: Option<OsString>, home: Option<OsString>) -> Option<PathBuf> {
     let base = match dir.filter(|d| !d.is_empty()) {
         Some(d) => PathBuf::from(d),
-        None => PathBuf::from(home.filter(|h| !h.is_empty())?).join(".cache/workatlas"),
+        None => PathBuf::from(home.filter(|h| !h.is_empty())?).join(".cache/mimir"),
     };
     Some(base.join("mermaid.min.js"))
 }
@@ -543,7 +543,7 @@ fn cache_path() -> Option<PathBuf> {
     cache_path_from(std::env::var_os(ENV_CACHE_DIR), std::env::var_os("HOME"))
 }
 
-/// Whether `WORK_ATLAS_OFFLINE` requests offline mode.
+/// Whether `MIMIR_OFFLINE` requests offline mode.
 #[must_use]
 pub fn offline() -> bool {
     std::env::var_os(ENV_OFFLINE).is_some_and(|v| !v.is_empty() && v != "0")
@@ -594,10 +594,10 @@ fn fetch_mermaid(cache: &Path, offline_mode: bool) -> Result<()> {
     install_atomic(cache, download)
 }
 
-/// Make `assets/mermaid.min.js` available (cached in `$WORK_ATLAS_CACHE_DIR`, default `~/.cache/workatlas`);
+/// Make `assets/mermaid.min.js` available (cached in `$MIMIR_CACHE_DIR`, default `~/.cache/mimir`);
 /// `false` if it cannot be obtained.
 ///
-/// Environment: `WORK_ATLAS_CACHE_DIR` overrides the cache directory; `WORK_ATLAS_OFFLINE=1` skips the download
+/// Environment: `MIMIR_CACHE_DIR` overrides the cache directory; `MIMIR_OFFLINE=1` skips the download
 /// (falling back to the CDN snippet unless the cache already holds a bundle).
 #[must_use]
 pub fn ensure_mermaid(out: &Path) -> bool {
@@ -608,7 +608,7 @@ pub fn ensure_mermaid(out: &Path) -> bool {
 #[must_use]
 pub fn ensure_mermaid_with(out: &Path, offline_mode: bool) -> bool {
     let result = (|| -> Result<()> {
-        let cache = cache_path().context("neither WORK_ATLAS_CACHE_DIR nor HOME is set")?;
+        let cache = cache_path().context("neither MIMIR_CACHE_DIR nor HOME is set")?;
         fetch_mermaid(&cache, offline_mode)?;
         let dest = out.join("assets/mermaid.min.js");
         std::fs::copy(&cache, &dest).with_context(|| format!("copying to {}", dest.display()))?;
@@ -943,7 +943,7 @@ mod tests {
     #[test]
     fn shell_placeholders_filled_once() {
         let p = render_page("T<1>", "../", "NAV", "BODY {title} {css}", "MER");
-        assert!(p.contains("<title>T&lt;1&gt; · Work Atlas</title>"));
+        assert!(p.contains("<title>T&lt;1&gt; · Mimir</title>"));
         assert!(p.contains("<nav>NAV</nav><main>BODY {title} {css}</main>"));
         assert!(p.contains("var ATLAS_ROOT=\"../\""));
         assert!(p.contains("src=\"../search-index.js\""));
@@ -1009,7 +1009,7 @@ mod tests {
         );
         assert_eq!(
             p(None, Some("/h")),
-            Some(PathBuf::from("/h/.cache/workatlas/mermaid.min.js"))
+            Some(PathBuf::from("/h/.cache/mimir/mermaid.min.js"))
         );
         assert_eq!(p(Some(""), Some("/h")), p(None, Some("/h")));
         assert_eq!(p(None, None), None);

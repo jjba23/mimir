@@ -1,10 +1,10 @@
-# work-atlas -- read a directory of projects and write their atlas
+# Mimir -- read a directory of projects and write their atlas
 #
 # SPDX-License-Identifier: MIT
 # Copyright © 2026 Josep Bigorra <jjbigorra@gmail.com>
 
 {
-  description = "work-atlas: scan project directories and generate architecture, domain and dependency documentation";
+  description = "Mimir: scan project directories and generate architecture, domain and dependency documentation";
 
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
 
@@ -23,13 +23,13 @@
       # The package is default.nix, the recipe the release ritual and the Guix
       # manifest read; the flake only names it for each system.
       packages = forAll (system: pkgs: {
-        work-atlas = pkgs.callPackage ./default.nix { };
-        default = self.packages.${system}.work-atlas;
+        mimir = pkgs.callPackage ./default.nix { };
+        default = self.packages.${system}.mimir;
       });
 
       devShells = forAll (system: pkgs: {
         default = pkgs.mkShell {
-          inputsFrom = [ self.packages.${system}.work-atlas ];
+          inputsFrom = [ self.packages.${system}.mimir ];
           packages = with pkgs; [
             cargo
             rustc
@@ -49,7 +49,7 @@
       });
 
       checks = forAll (system: _: {
-        default = self.packages.${system}.work-atlas;
+        default = self.packages.${system}.mimir;
       });
     };
 }

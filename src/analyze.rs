@@ -1,4 +1,4 @@
-//! Static analysis of one project directory. Port of `workatlas/analyze.py`; heuristic, never executes project code.
+//! Static analysis of one project directory. Port of `mimir/analyze.py`; heuristic, never executes project code.
 //!
 //! [`analyze_project`] walks the tree once, reading every interesting file a single time, and then runs the deeper
 //! extractors from [`crate::deep`] and [`crate::lisp`]. Everything specific to this module is split into small pure

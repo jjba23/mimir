@@ -1,7 +1,7 @@
 Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
-Upstream-Name: work-atlas
+Upstream-Name: mimir
 Upstream-Contact: Josep Bigorra <jjbigorra@gmail.com>
-Source: https://github.com/jjba23/work-atlas
+Source: https://github.com/jjba23/mimir
 
 Files: *
 Copyright: 2026 Josep Bigorra <jjbigorra@gmail.com>

@@ -1,9 +1,9 @@
 //! Integration tests for the HTML half: markdown → page shell → files on disk (no analysis stage needed).
 
-use work_atlas::html::{markdown_to_html, nav_html, write_site_opts};
-use work_atlas::model::{Page, Project, Site};
+use mimir::html::{markdown_to_html, nav_html, write_site_opts};
+use mimir::model::{Page, Project, Site};
 
-/// Hermetic `write_site`: offline mode (no download; same effect as `WORK_ATLAS_OFFLINE=1`).
+/// Hermetic `write_site`: offline mode (no download; same effect as `MIMIR_OFFLINE=1`).
 fn write_site(
     out: &std::path::Path,
     site: &Site,
@@ -35,7 +35,7 @@ fn full_page_has_toc_anchors_mermaid_and_nav() {
     };
     write_site(dir.path(), &site, &[project("p", "app")], 4).unwrap();
     let html = std::fs::read_to_string(dir.path().join("index.html")).unwrap();
-    assert!(html.contains("<title>Home &amp; more · Work Atlas</title>"));
+    assert!(html.contains("<title>Home &amp; more · Mimir</title>"));
     for id in ["one", "two", "three"] {
         assert!(html.contains(&format!("<h2 id=\"{id}\">")), "{id}");
     }

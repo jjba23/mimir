@@ -1,5 +1,5 @@
 //! Markdown, Mermaid and SVG generation (pure functions from the model to a [`crate::model::Site`]). Port of the
-//! non-HTML half of `workatlas/render.py`.
+//! non-HTML half of `mimir/render.py`.
 
 pub mod mermaid;
 pub mod pages;

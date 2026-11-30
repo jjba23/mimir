@@ -1,10 +1,10 @@
-work-atlas (0.5.0-1) unstable; urgency=medium
+mimir (0.5.0-1) unstable; urgency=medium
 
   * aligns the repository with the rest of the workshop: the maak release ritual, a Byggsteg pull-request gate, Guix and Nix recipes, packaging for four distributions, badges, and the documents in Org (README.org and NEWS.org). The atlas the binary writes is unchanged.
 
  -- Josep Bigorra <jjbigorra@gmail.com>  Mon, 30 Nov 2026 17:46:05 +0100
 
-work-atlas (0.4.0-1) unstable; urgency=medium
+mimir (0.4.0-1) unstable; urgency=medium
 
   * New upstream release: the repository carries the same release ritual as the
     rest of the workshop -- maak tasks, Guix and Nix recipes, four distribution

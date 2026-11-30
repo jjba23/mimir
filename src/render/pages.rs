@@ -959,7 +959,7 @@ fn timestamp(secs: u64) -> String {
 pub fn index_md(projects: &[Project], has_video: bool, stamp: &str) -> String {
     let total_loc: usize = projects.iter().map(Project::loc_total).sum();
     let mut out = vec![
-        "# Work Atlas\n".to_string(),
+        "# Mimir\n".to_string(),
         format!(
             "_Generated {stamp}_ — {} projects, {} lines of code.\n",
             projects.len(),

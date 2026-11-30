@@ -1,18 +1,22 @@
-#+title: work-atlas
+#+title: Mimir
 #+subtitle: One binary that reads a directory of projects and writes their atlas
 #+author: Josep Bigorra
 #+email: jjbigorra@gmail.com
 #+language: en
 #+options: toc:2 num:nil
 
-[[./badges/license-mit.svg]] [[./badges/version-0.5.0.svg]] [[./badges/rust-1.92+.svg]] [[./badges/cargo-test.svg]] [[./badges/byggsteg.svg]] [[./badges/guix-guix-scm.svg]] [[./badges/nix-flake.svg]] [[./badges/platform-linux.svg]]
+[[./badges/license-mit.svg]] [[./badges/version-0.6.0.svg]] [[./badges/rust-1.92+.svg]] [[./badges/cargo-test.svg]] [[./badges/byggsteg.svg]] [[./badges/guix-guix-scm.svg]] [[./badges/nix-flake.svg]] [[./badges/platform-linux.svg]]
 
 /Read a directory of projects once and get a browsable atlas of what is in
 them: what each one is, how it is put together, what it depends on, what it
 shares with its neighbours, and what words it uses for its own domain./
 
-work-atlas scans project directories (default =~/Work=; any number via
-=--source=) and generates, into =~/Documents/work-atlas=:
+The name is Mímir's: in the Norse stories he is the keeper of the well of
+wisdom, and his counsel is worth carrying a head for.  This one looks at a
+directory of projects and knows what is in them.
+
+Mimir scans project directories (default =~/Work=; any number via
+=--source=) and generates, into =~/Documents/mimir=:
 
 - Markdown *and* styled HTML (sidebar, dark mode, Mermaid rendering) for every
   project plus index, system map, domain overview and glossary
@@ -71,7 +75,7 @@ download of Mermaid for offline diagrams).
   references, focus text)
 - Per-project relations graph (referenced by and references)
 - Sortable and filterable tables, on-page contents
-- Offline Mermaid: =mermaid.min.js= is downloaded once to =~/.cache/workatlas=
+- Offline Mermaid: =mermaid.min.js= is downloaded once to =~/.cache/mimir=
   and copied to =assets/=; falls back to the CDN if unavailable
 
 * Install
@@ -99,7 +103,7 @@ guix time-machine --channels=channels.scm -- build -f guix.scm
 #+begin_src sh
 nix build                                              # callPackage ./default.nix
 nix develop                                            # dev shell: cargo, clippy, rustfmt, rust-analyzer, ffmpeg
-nix run github:jjba23/work-atlas -- --no-video         # straight from the flake
+nix run github:jjba23/mimir -- --no-video              # straight from the flake
 #+end_src
 
 ** Distributions
@@ -113,15 +117,15 @@ other.
 * Usage
 
 #+begin_src sh
-work-atlas                                  # everything in ~/Work -> ~/Documents/work-atlas
-work-atlas --no-video                       # skip videos (much faster)
-work-atlas -j 4                             # limit parallel workers
-work-atlas --source ~/Work ~/Hacking        # several roots in one atlas
-work-atlas --source ~/Hacking --out ~/Documents/work-atlas-hacking
-work-atlas --only ah-mdm-sourcing-ctms-request-handler --no-video
-work-atlas --offline                        # never download Mermaid (CDN fallback); same as WORK_ATLAS_OFFLINE=1
-work-atlas --dump-json analysis.json        # also dump the raw analysis for debugging
-open ~/Documents/work-atlas/index.html
+mimir                                      # everything in ~/Work -> ~/Documents/mimir
+mimir --no-video                           # skip videos (much faster)
+mimir -j 4                                 # limit parallel workers
+mimir --source ~/Work ~/Hacking            # several roots in one atlas
+mimir --source ~/Hacking --out ~/Documents/mimir-hacking
+mimir --only ah-mdm-sourcing-ctms-request-handler --no-video
+mimir --offline                            # never download Mermaid (CDN fallback); same as MIMIR_OFFLINE=1
+mimir --dump-json analysis.json            # also dump the raw analysis for debugging
+open ~/Documents/mimir/index.html
 #+end_src
 
 A partial run (=--only=, or a different =--source=) rewrites the whole output for
@@ -129,7 +133,7 @@ just those projects, so use a separate =--out= if you want to keep a full atlas.
 
 *The output directory is wiped at the start of every run*, so stale pages never
 survive.  As a safeguard, a non-empty directory is only wiped if it looks like a
-previous atlas (it has a =.work-atlas= marker, or =index.html= plus =assets/=);
+previous atlas (it has a =.mimir= marker, or =index.html= plus =assets/=);
 the run refuses to wipe your home directory, the current directory, a source
 directory or any directory containing one.
 
@@ -144,8 +148,8 @@ projects takes about 1.5 s (the Python implementation took ~4 s); the run prints
 per-phase timings.  A project that fails to analyze is reported and skipped
 instead of aborting the run.
 
-Environment: =WORK_ATLAS_CACHE_DIR= overrides the cache directory (default
-=~/.cache/workatlas=, holds =mermaid.min.js=); =WORK_ATLAS_OFFLINE=1= is the same
+Environment: =MIMIR_CACHE_DIR= overrides the cache directory (default
+=~/.cache/mimir=, holds =mermaid.min.js=); =MIMIR_OFFLINE=1= is the same
 as =--offline=.
 
 * Limits
@@ -208,12 +212,12 @@ the README links to would be a link to nothing.
 
 * Contributing
 
-Yes, please.  work-atlas is a pile of small, readable extractors, and the
+Yes, please.  Mimir is a pile of small, readable extractors, and the
 easiest patch is a new one: a language, a manifest format, a documentation
 convention, a diagram worth drawing.
 
 - *Found a bug?*  Open an issue with the =--dump-json= output for the project
-  that went wrong, your =work-atlas --version=, and what you expected to see.
+  that went wrong, your =mimir --version=, and what you expected to see.
 - *Have a patch?*  Send a pull request.  Keep commits focused; the log is prose.
 - *Adding an extractor?*  It goes in the extractor for its language, the
   integration test in =tests/pipeline.rs= proves it end to end, and a line in

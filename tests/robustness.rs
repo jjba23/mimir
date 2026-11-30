@@ -6,7 +6,7 @@
 use std::collections::BTreeSet;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
-use work_atlas::{deep, html, lisp, textutil};
+use mimir::{deep, html, lisp, textutil};
 
 /// Tiny xorshift generator: deterministic, dependency-free.
 struct Rng(u64);

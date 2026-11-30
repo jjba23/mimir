@@ -1,4 +1,4 @@
-# work-atlas -- read a directory of projects and write their atlas
+# Mimir -- read a directory of projects and write their atlas
 #
 # SPDX-License-Identifier: MIT
 # Copyright © Josep Bigorra <jjbigorra@gmail.com>
@@ -10,7 +10,7 @@
 }:
 
 rustPlatform.buildRustPackage (finalAttrs: {
-  pname = "work-atlas";
+  pname = "mimir";
   version = "0.5.0";
 
   src = lib.cleanSourceWith {
@@ -43,20 +43,20 @@ rustPlatform.buildRustPackage (finalAttrs: {
 
     # Nix's cargo is always told a target triple, so the binary is written under
     # target/<triple>/release rather than target/release.
-    install -Dm755 "target/${stdenv.hostPlatform.rust.rustcTargetSpec}/release/work-atlas" \
-      $out/bin/work-atlas
-    install -Dm644 README.org $out/share/doc/work-atlas/README.org
-    install -Dm644 NEWS.org $out/share/doc/work-atlas/NEWS.org
-    install -Dm644 LICENSE $out/share/licenses/work-atlas/LICENSE
+    install -Dm755 "target/${stdenv.hostPlatform.rust.rustcTargetSpec}/release/mimir" \
+      $out/bin/mimir
+    install -Dm644 README.org $out/share/doc/mimir/README.org
+    install -Dm644 NEWS.org $out/share/doc/mimir/NEWS.org
+    install -Dm644 LICENSE $out/share/licenses/mimir/LICENSE
 
     runHook postInstall
   '';
 
   meta = with lib; {
     description = "Generate architecture and domain documentation from a directory of projects";
-    homepage = "https://github.com/jjba23/work-atlas";
+    homepage = "https://github.com/jjba23/mimir";
     license = licenses.mit;
-    mainProgram = "work-atlas";
+    mainProgram = "mimir";
     platforms = platforms.unix;
   };
 })

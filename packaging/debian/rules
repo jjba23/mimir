@@ -1,5 +1,5 @@
 #!/usr/bin/make -f
-# work-atlas -- generate architecture and domain documentation from projects
+# Mimir -- generate architecture and domain documentation from projects
 #
 # SPDX-License-Identifier: MIT
 # Copyright © 2026 Josep Bigorra <jjbigorra@gmail.com>
@@ -15,7 +15,7 @@
 	dh $@
 
 override_dh_auto_build:
-	cargo build --release --locked --bin work-atlas
+	cargo build --release --locked --bin mimir
 
 override_dh_auto_test:
 	export HOME=$(CURDIR) && cargo test --locked
@@ -23,7 +23,7 @@ override_dh_auto_test:
 # scripts/install.sh stages the binary, the documents and the licence -- the
 # same tree the Guix and Nix recipes install.
 override_dh_auto_install:
-	scripts/install.sh --prefix=/usr --destdir=$(CURDIR)/debian/work-atlas --no-build
+	scripts/install.sh --prefix=/usr --destdir=$(CURDIR)/debian/mimir --no-build
 
 override_dh_auto_clean:
 	cargo clean

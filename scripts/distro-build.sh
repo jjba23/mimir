@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# work-atlas -- build the package on each distribution, in a container
+# Mimir -- build the package on each distribution, in a container
 #
 # SPDX-License-Identifier: MIT
 # Copyright © 2026 Josep Bigorra <jjbigorra@gmail.com>
@@ -27,14 +27,14 @@ out=$root/dist/containers
 # checkout's dist/ directory.
 cache=${DISTRO_BUILD_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/distro-build}
 
-pkg=work-atlas
+pkg=mimir
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
 msrv=$(sed -n 's/^rust-version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
 
 # The build inputs, in each distribution's own names: the lists that
-# packaging/debian/control, packaging/opensuse/work-atlas.spec and the PKGBUILD
+# packaging/debian/control, packaging/opensuse/mimir.spec and the PKGBUILD
 # carry, so a name a recipe gets wrong fails here before it fails a user.
-# work-atlas links no C library, so these are a compiler and rust, and nothing
+# Mimir links no C library, so these are a compiler and rust, and nothing
 # else.
 deps_debian="build-essential debhelper cargo rustc"
 deps_fedora="gcc gcc-c++ make cargo rust rpm-build tar"
@@ -43,7 +43,7 @@ deps_arch="base-devel cargo rust"
 deps_void="base-devel git findutils util-linux xz cargo rust"
 
 # The template's runtime dependencies, installed on Void so that a name its
-# `depends` gets wrong fails this run instead of a user's install.  work-atlas
+# `depends` gets wrong fails this run instead of a user's install.  mimir
 # needs none: the binary is static and the external tools are optional.
 deps_void_runtime=""
 

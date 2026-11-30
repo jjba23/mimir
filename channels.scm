@@ -1,4 +1,4 @@
-;; work-atlas -- read a directory of projects and write their atlas
+;; Mimir -- read a directory of projects and write their atlas
 ;;
 ;; SPDX-License-Identifier: MIT
 ;;

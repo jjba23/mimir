@@ -1,15 +1,15 @@
-# work-atlas -- read a directory of projects and write their atlas
+# Mimir -- read a directory of projects and write their atlas
 #
 # SPDX-License-Identifier: MIT
 # Copyright © 2026 Josep Bigorra <jjbigorra@gmail.com>
 
 # Maintainer: Josep Bigorra <jjbigorra@gmail.com>
-pkgname=work-atlas
+pkgname=mimir
 pkgver=0.5.0
 pkgrel=1
 pkgdesc="Generate architecture, domain and dependency documentation from a directory of projects"
 arch=('x86_64' 'aarch64')
-url="https://github.com/jjba23/work-atlas"
+url="https://github.com/jjba23/mimir"
 license=('MIT')
 
 # The binary links no C library at all: the analysis, the Markdown conversion and
@@ -40,7 +40,7 @@ build() {
   # `cargo build' fetches crates.io.  A hermetic build vendors the registry
   # first (cargo vendor, plus a .cargo/config.toml source replacement) and adds
   # --offline here.
-  cargo build --locked --release --bin work-atlas
+  cargo build --locked --release --bin mimir
 }
 
 check() {
@@ -57,7 +57,7 @@ package() {
 
   # One installer for every recipe: scripts/install.sh stages the binary, the
   # README, the NEWS and the licence.  It writes nothing else -- no shell
-  # completion, no cron job, no config directory: work-atlas reads a directory
+  # completion, no cron job, no config directory: Mimir reads a directory
   # of projects and writes an atlas, and where those are is the caller's
   # business.
   scripts/install.sh --prefix /usr --destdir "$pkgdir" --no-build

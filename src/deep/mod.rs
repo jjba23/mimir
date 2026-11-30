@@ -1,5 +1,5 @@
 //! Deeper static analysis: dependencies, architecture, design patterns, integrations, delivery pipeline, decisions and
-//! domain language. Port of `workatlas/deep.py`. All heuristic; nothing is executed.
+//! domain language. Port of `mimir/deep.py`. All heuristic; nothing is executed.
 
 pub mod manifests;
 pub mod structure;

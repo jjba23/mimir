@@ -1,5 +1,5 @@
 //! Structure-driven analysis: JVM details, design patterns, architecture styles, component graph and cross-project
-//! insights. Port of the matching parts of `workatlas/deep.py`.
+//! insights. Port of the matching parts of `mimir/deep.py`.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
