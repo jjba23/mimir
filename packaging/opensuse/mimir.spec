@@ -16,7 +16,7 @@
 #
 
 Name:           mimir
-Version:        0.5.0
+Version:        0.6.0
 Release:        0
 Summary:        Generate architecture, domain and dependency documentation from projects
 License:        MIT
@@ -77,6 +77,8 @@ scripts/install.sh --prefix /usr --destdir %{buildroot} --no-build
 %{_bindir}/mimir
 
 %changelog
+* Mon Nov 30 2026 Josep Bigorra <jjbigorra@gmail.com> - 0.6.0
+- Renamed to Mimir, after the Norse keeper of the well of wisdom. The crate, library and binary are mimir; the default output is ~/Documents/mimir, the cache ~/.cache/mimir, the marker .mimir and the environment MIMIR_OFFLINE / MIMIR_CACHE_DIR; the repository is github.com/jjba23/mimir. Upgrade by installing the mimir package: an old ~/Documents/work-atlas is left untouched, and WORK_ATLAS_* variables are no longer read.
 * Mon Nov 30 2026 Josep Bigorra <jjbigorra@gmail.com> - 0.5.0
 - aligns the repository with the rest of the workshop: the maak release ritual, a Byggsteg pull-request gate, Guix and Nix recipes, packaging for four distributions, badges, and the documents in Org (README.org and NEWS.org). The atlas the binary writes is unchanged.
 * Mon Nov 30 2026 Josep Bigorra <jjbigorra@gmail.com> - 0.4.0
