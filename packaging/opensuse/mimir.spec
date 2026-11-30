@@ -16,7 +16,7 @@
 #
 
 Name:           mimir
-Version:        0.6.0
+Version:        0.7.0
 Release:        0
 Summary:        Generate architecture, domain and dependency documentation from projects
 License:        MIT
@@ -77,6 +77,8 @@ scripts/install.sh --prefix /usr --destdir %{buildroot} --no-build
 %{_bindir}/mimir
 
 %changelog
+* Mon Nov 30 2026 Josep Bigorra <jjbigorra@gmail.com> - 0.7.0
+- Rust, Markdown and Org scanners: Cargo workspaces and source types, document structure and glossary definitions, terminology now explained where it is used, and optional model-assisted notes via --llm (off by default, cached, labelled, never fatal). The full list is in NEWS.org.
 * Mon Nov 30 2026 Josep Bigorra <jjbigorra@gmail.com> - 0.6.0
 - Renamed to Mimir, after the Norse keeper of the well of wisdom. The crate, library and binary are mimir; the default output is ~/Documents/mimir, the cache ~/.cache/mimir, the marker .mimir and the environment MIMIR_OFFLINE / MIMIR_CACHE_DIR; the repository is github.com/jjba23/mimir. Upgrade by installing the mimir package: an old ~/Documents/work-atlas is left untouched, and WORK_ATLAS_* variables are no longer read.
 * Mon Nov 30 2026 Josep Bigorra <jjbigorra@gmail.com> - 0.5.0
