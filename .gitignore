@@ -1,6 +1,3 @@
-__pycache__/
-.venv/
-dist/
-build/
-*.egg-info/
-.pytest_cache/
+target/
+.direnv/
+result

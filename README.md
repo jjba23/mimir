@@ -7,7 +7,7 @@ Scans project directories (default `~/Work`; any number via `--source`) and gene
 - SVG images (`assets/`): system map, per-project relations graph, language breakdown per project
 - Explainer videos (`videos/*.mp4`): one overview and one per project (slides rendered by headless Chrome, assembled by ffmpeg)
 
-Pure Python standard library. External tools: `pandoc` (required), Google Chrome and `ffmpeg` (videos, optional).
+A single self-contained Rust binary (no pandoc, no runtime dependencies). Optional external tools: Google Chrome and `ffmpeg` (videos), `curl` (one-time download of Mermaid for offline diagrams).
 
 ## What is extracted
 
@@ -30,16 +30,20 @@ Pure Python standard library. External tools: `pandoc` (required), Google Chrome
 - Sortable and filterable tables, on-page contents
 - Offline Mermaid: `mermaid.min.js` is downloaded once to `~/.cache/workatlas` and copied to `assets/`; falls back to the CDN if unavailable
 
-## Usage
+## Install and usage
 
 ```sh
-cd ~/Hacking/work-atlas
-python3 -m workatlas                 # everything in ~/Work
-python3 -m workatlas --no-video      # fast
-python3 -m workatlas -j 4            # limit parallel workers
-python3 -m workatlas --source ~/Work ~/Hacking          # several roots in one atlas
-python3 -m workatlas --source ~/Hacking --out ~/Documents/work-atlas-hacking
-python3 -m workatlas --only ah-mdm-sourcing-ctms-request-handler --no-video
+nix run github:jjba23/work-atlas -- --no-video       # with Nix (flake)
+nix develop                                          # dev shell: cargo, clippy, rustfmt, rust-analyzer, ffmpeg
+cargo build --release                                # or plain cargo (Rust 1.85+)
+
+work-atlas                                  # everything in ~/Work -> ~/Documents/work-atlas
+work-atlas --no-video                       # skip videos (much faster)
+work-atlas -j 4                             # limit parallel workers
+work-atlas --source ~/Work ~/Hacking        # several roots in one atlas
+work-atlas --source ~/Hacking --out ~/Documents/work-atlas-hacking
+work-atlas --only ah-mdm-sourcing-ctms-request-handler --no-video
+work-atlas --dump-json analysis.json        # also dump the raw analysis for debugging
 open ~/Documents/work-atlas/index.html
 ```
 
@@ -49,7 +53,7 @@ A partial run (`--only`, or a different `--source`) rewrites the whole output fo
 
 ## Performance
 
-Projects are analyzed in parallel processes (`-j N`, default = CPU count; `-j 1` for serial, which gives identical output), project references are resolved with one combined regex pass per file, HTML pages are converted by `pandoc` in parallel threads, and videos are rendered up to 4 at a time. A full `--no-video` run over ~40 projects takes a few seconds; the run prints per-phase timings. A project that fails to analyze is reported and skipped instead of aborting the run.
+Projects are analyzed in parallel (`-j N`, default = CPU count; `-j 1` is serial and gives identical output); every text file is read once and shared by all extractors; project references are found with one Aho-Corasick pass per file; Markdown is converted in-process (pulldown-cmark) and pages are written in parallel; videos render up to 4 at a time. A full `--no-video` run over ~40 projects takes about 1.5 s (the Python implementation took ~4 s); the run prints per-phase timings. A project that fails to analyze is reported and skipped instead of aborting the run.
 
 ## Limits
 
@@ -61,8 +65,10 @@ Without internet on the first run, Mermaid in HTML loads from a CDN, so offline 
 ## Development
 
 ```sh
-python3 -m unittest discover -s tests -t .   # tests
-basedpyright                                 # type check (recommended mode, must stay at 0 errors / 0 warnings)
+cargo test                                   # unit + integration tests
+cargo clippy --all-targets -- -D warnings    # lints (must stay clean)
+cargo fmt --check
+nix build                                    # reproducible build (runs the tests)
 ```
 
-The data model lives in `workatlas/models.py` (TypedDicts); `analyze.py` and `deep.py` produce it, `render.py` and `media.py` consume it.
+Layout: `model.rs` (data model), `textutil.rs` (shared helpers), `analyze.rs` (per-project scan), `lisp.rs` (Scheme / Emacs Lisp / Org), `deep/manifests.rs` (dependencies, systems, runtime, glossary) and `deep/structure.rs` (JVM details, architecture, patterns, insights), `render/` (markdown pages, SVG, Mermaid → `Site`), `html.rs` (Markdown → HTML, shell, search index), `media.rs` (videos), `cli.rs`.

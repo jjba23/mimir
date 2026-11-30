@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.3.0
+
+### Changed
+- **Complete rewrite in Rust** (single static binary, Nix flake for dev shell and reproducible builds). Roughly 2-3x faster end to end.
+- No more `pandoc` dependency: Markdown is converted in-process with pulldown-cmark (GFM tables, heading ids, Mermaid fences, inline SVG).
+- Deterministic output: sorted file walk, ordered maps, stable tie-breaking (small ordering differences versus 0.2.0 are expected).
+- 230+ unit and integration tests; clippy clean with `-D warnings`.
+
+### Added
+- `--dump-json FILE` writes the raw analysis for debugging.
+- GitHub Actions CI (fmt, clippy, tests).
+
+### Removed
+- The Python implementation and its tooling (basedpyright config, unittest suite).
+
 ## 0.2.0
 
 ### Added
