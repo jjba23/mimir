@@ -13,16 +13,17 @@ from .render import render_all
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(prog="workatlas", description="Analyze projects and generate docs, diagrams, glossary and videos.")
-    ap.add_argument("--source", default="~/Work", type=Path)
+    ap.add_argument("--source", default=["~/Work"], type=Path, nargs="+", help="one or more directories whose subdirectories are projects")
     ap.add_argument("--out", default="~/Documents/work-atlas", type=Path)
     ap.add_argument("--no-video", action="store_true", help="skip video generation (much faster)")
     ap.add_argument("--only", nargs="*", help="analyze only these project directory names")
     a = ap.parse_args(argv)
-    src, out = a.source.expanduser(), a.out.expanduser()
+    out = a.out.expanduser()
+    srcs = [s.expanduser() for s in a.source]
     if not shutil.which("pandoc"):
         print("pandoc is required for HTML output (brew install pandoc)", file=sys.stderr)
         return 1
-    dirs = sorted(d for d in src.iterdir() if d.is_dir() and not d.name.startswith("."))
+    dirs = sorted((d for s in srcs for d in s.iterdir() if d.is_dir() and not d.name.startswith(".")), key=lambda d: d.name)
     if a.only:
         dirs = [d for d in dirs if d.name in a.only]
     projects = []

@@ -29,7 +29,7 @@ def esc_label(s: str) -> str:
 
 
 def loc_total(p: dict) -> int:
-    return sum(v for k, v in p["languages"].items() if k not in ("JSON", "Markdown", "XML", "HTML", "CSS"))
+    return sum(v for k, v in p["languages"].items() if k not in ("JSON", "Markdown", "XML", "HTML", "CSS", "Org", "Texinfo"))
 
 
 def concepts(p: dict, limit: int = 30) -> list[dict]:
@@ -238,6 +238,12 @@ def explain(p: dict) -> str:
         bits.append("It talks to Kafka topics: " + ", ".join(f"`{t}`" for t in p["topics"][:5]) + ".")
     if p["collections"]:
         bits.append("It persists to MongoDB collections: " + ", ".join(f"`{c}`" for c in p["collections"][:6]) + ".")
+    pub = [s for s in p.get("symbols", []) if s["public"]]
+    if p.get("modules"):
+        bits.append(f"It defines {len(p['modules'])} module(s) with {len(pub)} public definitions"
+                    + (f" and {p['tests']} test cases" if p.get("tests") else "") + ".")
+    if p.get("org_note_count"):
+        bits.append(f"It holds {p['org_note_count']} Org notes.")
     cs = concepts(p, 6)
     if cs:
         bits.append("Core domain concepts: " + ", ".join(f"`{c['name']}`" for c in cs) + ".")
@@ -262,6 +268,43 @@ def project_md(p: dict, edges: list[dict]) -> str:
     out.append(f"| Classes found | {len(p['classes'])} |\n")
     if p["notable_deps"]:
         out.append("## Technology\n\n" + ", ".join(p["notable_deps"]) + "\n")
+    if m.get("uses"):
+        out.append("## Libraries used\n\n" + ", ".join(f"`{u}`" for u in m["uses"]) + "\n")
+    if m.get("vision"):
+        out.append("## Vision\n\n> " + m["vision"] + "\n")
+    if p.get("modules"):
+        out.append(f"## Modules\n\n{len(p['modules'])} module(s) / file(s).\n")
+        out.append("| Module | File | Public symbols | Description |\n|---|---|---:|---|")
+        for mo in sorted(p["modules"], key=lambda x: x["name"])[:80]:
+            out.append(f"| `{mo['name']}` | `{mo['path']}` | {mo['exports']} | {mo['doc'] or '-'} |")
+        out.append("")
+    pub = [s for s in p.get("symbols", []) if s["public"]]
+    if pub:
+        pct = m.get("documented_pct")
+        out.append(f"## Public API\n\n{len(pub)} public definitions" + (f", {pct}% documented" if pct is not None else "") + ".\n")
+        cmds = [s for s in pub if s.get("command")]
+        if cmds:
+            out.append("**Interactive commands:** " + ", ".join(f"`{s['name']}`" for s in cmds[:40]) + "\n")
+        out.append("| Name | Kind | Signature | Description | File |\n|---|---|---|---|---|")
+        for s in sorted(pub, key=lambda s: (not s["doc"], s["path"], s["name"]))[:120]:
+            out.append(f"| `{s['name']}` | {s['kind']} | `{s['sig'] or '-'}` | {s['doc'].replace('|', '/') or '-'} | `{s['path']}` |")
+        out.append("")
+    if p.get("tests") or p.get("test_files"):
+        out.append(f"## Tests\n\n{p['tests']} test assertion(s)/case(s) in {len(p['test_files'])} test file(s): "
+                   + ", ".join(f"`{f}`" for f in p["test_files"][:10]) + "\n")
+    if p.get("releases"):
+        out.append("## Recent releases\n\n" + "\n".join(f"- {r}" for r in p["releases"]) + "\n")
+    if p.get("org_notes"):
+        out.append(f"## Org notes\n\n{p['org_note_count']} org file(s); {p['org_open']} open TODO item(s) overall"
+                   f" (top {len(p['org_notes'])} files by open items shown).\n")
+        out.append("| Note | File | Open | Done |\n|---|---|---:|---:|")
+        for n in sorted(p["org_notes"], key=lambda n: -n["open"])[:40]:
+            out.append(f"| {n['title']} | `{n['path']}` | {n['open']} | {n['done']} |")
+        out.append("")
+    if p.get("todos"):
+        out.append("## TODO / FIXME markers\n")
+        out += [f"- `{t['path']}:{t['line']}` {t['text'].replace('|', '/')}" for t in p["todos"][:25]]
+        out.append("")
     flow = mermaid_flow(p)
     if flow:
         out.append("## How a request flows\n\nLayers detected from class naming conventions.\n\n" + fence("mermaid", flow))
@@ -564,6 +607,11 @@ def search_index(projects, terms) -> list:
             idx.append(["topic", t, n, u])
         for c in p["collections"]:
             idx.append(["collection", c, n, u])
+        for s in p.get("symbols", []):
+            if s["public"]:
+                idx.append(["symbol", s["name"], f"{n}: {s['doc'] or s['kind']}", u])
+        for mo in p.get("modules", []):
+            idx.append(["module", mo["name"], f"{n}: {mo['doc']}", u])
     for t, d in terms.items():
         idx.append(["term", t, ", ".join(d["projects"]), "domain.html"])
     return idx

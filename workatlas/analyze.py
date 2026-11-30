@@ -6,6 +6,7 @@ import re
 from collections import Counter, defaultdict
 from pathlib import Path
 
+from .lisp import elisp_file, org_summary, release_headings, scheme_file
 SKIP_DIRS = {
     ".git", "node_modules", "target", "build", "dist", "out", ".idea", ".gradle", ".terraform",
     "apm_modules", "__pycache__", ".venv", "venv", ".mvn", ".next", "vendor", ".cache",
@@ -16,10 +17,12 @@ CODE_EXT = {
     ".scala": "Scala", ".cs": "C#", ".rb": "Ruby", ".rs": "Rust", ".sql": "SQL",
     ".yml": "YAML", ".yaml": "YAML", ".json": "JSON", ".md": "Markdown", ".MD": "Markdown",
     ".html": "HTML", ".css": "CSS", ".avsc": "Avro", ".xml": "XML", ".bicep": "Bicep",
-    ".groovy": "Groovy", ".clj": "Clojure", ".el": "Emacs Lisp",
+    ".groovy": "Groovy", ".clj": "Clojure", ".el": "Emacs Lisp", ".scm": "Scheme", ".lisp": "Common Lisp",
+    ".org": "Org", ".texi": "Texinfo", ".nix": "Nix",
 }
-LANG_NOT_CODE = {"YAML", "JSON", "Markdown", "XML", "HTML", "CSS"}
-TEXT_EXT = {".yml", ".yaml", ".md", ".MD", ".xml", ".properties", ".tf", ".gradle", ".kts", ".json", ".toml", ".txt"}
+LANG_NOT_CODE = {"YAML", "JSON", "Markdown", "XML", "HTML", "CSS", "Org", "Texinfo"}
+TEXT_EXT = {".yml", ".yaml", ".md", ".MD", ".xml", ".properties", ".tf", ".gradle", ".kts", ".json", ".toml", ".txt",
+            ".org", ".scm", ".el", ".nix", ".texi"}
 MAX_FILE = 300_000
 MAX_TEXT_FILES = 2500
 
@@ -141,8 +144,14 @@ def layer_of(name: str, path: str) -> str:
     return "other"
 
 
-def detect_kind(name: str, tags: set[str]) -> str:
+def detect_kind(name: str, tags: set[str], languages: dict | None = None) -> str:
     low = name.lower()
+    langs = languages or {}
+    org = (languages or {}).get("Org", 0)
+    if org and not tags & {"guile", "emacs", "kotlin", "java", "node", "python"} and org >= sum(langs.values()) / 2:
+        return "docs"
+    if tags & {"guile", "emacs"} and not ("infrastructure" in low or "terraform" in tags):
+        return "app"
     if "infrastructure" in low or "provision" in low or "terraform" in tags or "helm-only" in tags:
         return "infra"
     if "runbook" in low or "mirror" in low or "docs" in low:
@@ -178,7 +187,7 @@ def analyze_project(path: Path) -> dict:
         lang = CODE_EXT.get(p.suffix)
         if lang:
             lang_files[lang] += 1
-            if lang not in LANG_NOT_CODE or p.suffix in (".yml", ".yaml"):
+            if lang not in LANG_NOT_CODE or p.suffix in (".yml", ".yaml", ".org"):
                 try:
                     if p.stat().st_size < 1_500_000:
                         with p.open(errors="ignore") as fh:
@@ -212,6 +221,16 @@ def analyze_project(path: Path) -> dict:
             tags.add("kotlin")
         elif p.suffix == ".java":
             tags.add("java")
+        elif p.suffix == ".el":
+            tags.add("emacs")
+        elif p.suffix == ".scm":
+            tags.add("guile")
+        elif p.suffix == ".nix":
+            tags.add("nix")
+        if base in ("guix.scm", "manifest.scm", "channels.scm"):
+            tags.add("guix")
+        if base == "maak.scm":
+            tags.add("maak")
         if "playwright" in base.lower():
             tags.add("playwright")
         if p.suffix in TEXT_EXT or base in ("Dockerfile",):
@@ -221,16 +240,32 @@ def analyze_project(path: Path) -> dict:
                     texts.append((rel, t))
 
     # ---- docs / manifests ----
-    readme = next((t for r, t in texts if r.lower() in ("readme.md", "readme.markdown")), "")
-    meta["readme_title"] = (re.search(r"^#\s+(.+)$", readme, re.M) or [None, name])[1].strip()
-    para = ""
-    for block in re.split(r"\n\s*\n", re.sub(r"^#.*$", "", readme, flags=re.M)):
-        b = " ".join(block.split())
-        if len(b) > 40 and not b.startswith(("[![", "|", "```", "<")):
-            para = b[:400]
+    readme_name = next((r for r, _ in texts if r.lower() in ("readme.md", "readme.markdown", "readme.org")), None)
+    readme = next((t for r, t in texts if r == readme_name), "")
+    if readme_name and readme_name.lower().endswith(".org"):
+        om = org_summary(readme)
+        meta["readme_title"] = om.get("title", name)
+        meta["readme_summary"] = om.get("summary", "")
+        meta["readme_headings"] = om.get("headings", [])
+        if om.get("subtitle"):
+            meta["description"] = om["subtitle"]
+    else:
+        meta["readme_title"] = (re.search(r"^#\s+(.+)$", readme, re.M) or [None, name])[1].strip()
+        para = ""
+        for block in re.split(r"\n\s*\n", re.sub(r"^#.*$", "", readme, flags=re.M)):
+            b = " ".join(block.split())
+            if len(b) > 40 and not b.startswith(("[![", "|", "```", "<")):
+                para = b[:400]
+                break
+        meta["readme_summary"] = para
+        meta["readme_headings"] = re.findall(r"^#{2,3}\s+(.+)$", readme, re.M)[:25]
+    for r, t in texts:
+        if re.match(r"(?i)(changelog|news|release[-_]?notes)\.(md|org|txt)$", r):
+            meta["releases"] = release_headings(t)
             break
-    meta["readme_summary"] = para
-    meta["readme_headings"] = re.findall(r"^#{2,3}\s+(.+)$", readme, re.M)[:25]
+    for r, t in texts:
+        if re.match(r"(?i)(vision|agents)\.(md|org)$", r) and r.lower().startswith("vision"):
+            meta["vision"] = " ".join(re.sub(r"^[#*].*$|^#\+.*$", "", t, flags=re.M).split())[:400]
 
     for rel, t in texts:
         if rel.endswith("pom.xml") and rel.count("/") <= 1:
@@ -294,6 +329,54 @@ def analyze_project(path: Path) -> dict:
             topics.add(mm.group(1))
         for mm in re.finditer(r"@Document\(\s*(?:collection\s*=\s*|value\s*=\s*)?\"([^\"]+)\"", text):
             collections.add(mm.group(1))
+
+    # ---- Lisp family (Scheme / Emacs Lisp), Org notes, TODOs ----
+    modules: list[dict] = []
+    symbols: list[dict] = []
+    imports: Counter = Counter()
+    own: set[str] = set()
+    tests = 0
+    test_files: list[str] = []
+    for rel, t in texts:
+        res = scheme_file(rel, t) if rel.endswith(".scm") else elisp_file(rel, t) if rel.endswith(".el") else None
+        if not res:
+            continue
+        is_test = bool(re.search(r"(^|/)(tests?|spec)(/|$)|-tests?\.(scm|el)$|^test-", rel))
+        if is_test:
+            test_files.append(rel)
+            tests += res["tests"]
+        if res["tests"] and not is_test:
+            tests += res["tests"]
+        if is_test:
+            continue
+        modules += res["modules"]
+        symbols += res["symbols"]
+        classes += res["records"]
+        imports.update(res["imports"])
+        own.update(res["own"])
+    own_roots = {o.split()[0] for o in own}
+    uses = [(k, n) for k, n in imports.most_common() if k.split()[0] not in own_roots and k not in own][:15]
+    if uses:
+        meta["uses"] = [k for k, _ in uses]
+    if "guile" in tags or "emacs" in tags:
+        public = [s for s in symbols if s["public"]]
+        meta["documented_pct"] = round(100 * sum(1 for s in public if s["doc"]) / len(public)) if public else None
+    org_notes = []
+    for rel, t in texts:
+        if rel.endswith(".org") and rel.lower() != "readme.org":
+            om = org_summary(t)
+            org_notes.append({"path": rel, "title": om.get("title") or (om["headings"][0] if om["headings"] else rel),
+                              "open": om["todo_open"], "done": om["todo_done"]})
+    org_notes.sort(key=lambda n: (-n["open"], n["path"]))
+    org_open = sum(n["open"] for n in org_notes)
+    todos = []
+    for rel, t in texts:
+        if rel.endswith((".md", ".org", ".json", ".yml", ".yaml", ".xml", ".txt")) or len(todos) >= 40:
+            continue
+        for mm in re.finditer(r"(?:TODO|FIXME|HACK|XXX)\b[:()\w]*[ \t]+(\S.{4,110})", t):
+            todos.append({"path": rel, "line": t.count("\n", 0, mm.start()) + 1, "text": mm.group(0).strip()})
+            if len(todos) >= 40:
+                break
 
     # openapi files
     for rel, t in texts:
@@ -362,12 +445,14 @@ def analyze_project(path: Path) -> dict:
         tags.add("helm-only")
 
     return {
-        "name": name, "path": str(path), "kind": detect_kind(name, tags), "tags": sorted(tags),
+        "name": name, "path": str(path), "kind": detect_kind(name, tags, dict(lang_files)), "tags": sorted(tags),
         "languages": dict(lang_loc.most_common()), "language_files": dict(lang_files),
         "total_files": len(files), "meta": meta, "root_package": root_pkg,
         "packages": dict(sub.most_common()), "classes": classes, "layer_counts": dict(layer_counts),
         "endpoints": uniq_ep, "topics": sorted(topics), "collections": sorted(collections),
         "notable_deps": notable, "dirs": dirs, "manifests": manifests,
+        "modules": modules, "symbols": symbols[:800], "tests": tests, "test_files": test_files[:30],
+        "org_notes": org_notes[:60], "org_note_count": len(org_notes), "org_open": org_open, "todos": todos,
         "_texts": texts,
     }
 
