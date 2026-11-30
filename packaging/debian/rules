@@ -1,0 +1,29 @@
+#!/usr/bin/make -f
+# work-atlas -- generate architecture and domain documentation from projects
+#
+# SPDX-License-Identifier: MIT
+# Copyright © 2026 Josep Bigorra <jjbigorra@gmail.com>
+#
+# Cargo.toml asks for Rust 1.92 (edition 2024), which is newer than the rustc in
+# bookworm: build this package where cargo and rustc can satisfy rust-version,
+# from backports or from a toolchain installed beside the distribution's own.
+# `cargo build' fetches crates.io; a hermetic build vendors the registry first
+# (cargo vendor, plus a .cargo/config.toml source replacement) and adds
+# --offline to the three cargo commands below.
+
+%:
+	dh $@
+
+override_dh_auto_build:
+	cargo build --release --locked --bin work-atlas
+
+override_dh_auto_test:
+	export HOME=$(CURDIR) && cargo test --locked
+
+# scripts/install.sh stages the binary, the documents and the licence -- the
+# same tree the Guix and Nix recipes install.
+override_dh_auto_install:
+	scripts/install.sh --prefix=/usr --destdir=$(CURDIR)/debian/work-atlas --no-build
+
+override_dh_auto_clean:
+	cargo clean

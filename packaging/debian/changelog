@@ -1,0 +1,8 @@
+work-atlas (0.4.0-1) unstable; urgency=medium
+
+  * New upstream release: the repository carries the same release ritual as the
+    rest of the workshop -- maak tasks, Guix and Nix recipes, four distribution
+    recipes, badges, and documents in Org -- and the crate declares its Rust
+    floor, its links and its categories.
+
+ -- Josep Bigorra <jjbigorra@gmail.com>  Mon, 30 Nov 2026 18:00:00 +0100

@@ -1,10 +1,24 @@
+# work-atlas -- scan project directories and generate architecture, domain and
+# dependency documentation
+#
+# SPDX-License-Identifier: MIT
+# Copyright © 2026 Josep Bigorra <jjbigorra@gmail.com>
+
 [package]
 name = "work-atlas"
 version = "0.4.0"
 edition = "2024"
-description = "Scan project directories and generate architecture, domain and dependency documentation, diagrams, glossary and videos"
+rust-version = "1.92"
 license = "MIT"
-readme = "README.md"
+authors = ["Josep Bigorra <jjbigorra@gmail.com>"]
+description = "Scan project directories and generate architecture, domain and dependency documentation, diagrams, glossary and videos"
+repository = "https://github.com/jjba23/work-atlas"
+homepage = "https://github.com/jjba23/work-atlas"
+documentation = "https://github.com/jjba23/work-atlas#readme"
+readme = "README.org"
+keywords = ["documentation", "static-analysis", "architecture", "diagrams", "atlas"]
+categories = ["command-line-utilities", "development-tools"]
+publish = false
 
 [lib]
 name = "work_atlas"
@@ -55,3 +69,8 @@ similar_names = "allow"
 many_single_char_names = "allow"
 too_many_lines = "allow"
 missing_panics_doc = "allow"
+# clippy asks for `map_or_default' here, which is only stable since Rust 1.98
+# and the crate's `rust-version' -- what the distribution recipes build with --
+# is 1.92.  `map(..).unwrap_or_default()' says the same thing to an older
+# compiler, so the suggestion is declined rather than the floor raised.
+map_unwrap_or = "allow"

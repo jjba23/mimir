@@ -1,0 +1,64 @@
+# work-atlas -- read a directory of projects and write their atlas
+#
+# SPDX-License-Identifier: MIT
+# Copyright © 2026 Josep Bigorra <jjbigorra@gmail.com>
+
+# Maintainer: Josep Bigorra <jjbigorra@gmail.com>
+pkgname=work-atlas
+pkgver=0.4.0
+pkgrel=1
+pkgdesc="Generate architecture, domain and dependency documentation from a directory of projects"
+arch=('x86_64' 'aarch64')
+url="https://github.com/jjba23/work-atlas"
+license=('MIT')
+
+# The binary links no C library at all: the analysis, the Markdown conversion and
+# the pages are all in Rust, so the only runtime name worth naming is nothing.
+makedepends=(
+  'cargo'
+  'rust'
+)
+
+# The external tools are optional on purpose: a run without them still writes
+# every page, it only skips the videos and the offline Mermaid copy.
+optdepends=(
+  'ffmpeg: assemble the explainer videos'
+  'chromium: render the video slides (Google Chrome works too)'
+  'curl: download Mermaid once for offline diagrams'
+)
+
+source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
+# GitHub's tag archive is immutable and is what makepkg downloads.  The sum is
+# filled by `updpkgsums' in this directory (which is also what the release that
+# names this tag should run), because the archive does not exist until the tag
+# does.
+sha256sums=('SKIP')
+
+build() {
+  cd "$srcdir/$pkgname-$pkgver"
+
+  # `cargo build' fetches crates.io.  A hermetic build vendors the registry
+  # first (cargo vendor, plus a .cargo/config.toml source replacement) and adds
+  # --offline here.
+  cargo build --locked --release --bin work-atlas
+}
+
+check() {
+  cd "$srcdir/$pkgname-$pkgver"
+
+  # The suite writes its atlases into temporary directories and asks for the
+  # home directory, which it refuses to wipe: without one, that refusal fails.
+  export HOME="$srcdir"
+  cargo test --locked
+}
+
+package() {
+  cd "$srcdir/$pkgname-$pkgver"
+
+  # One installer for every recipe: scripts/install.sh stages the binary, the
+  # README, the NEWS and the licence.  It writes nothing else -- no shell
+  # completion, no cron job, no config directory: work-atlas reads a directory
+  # of projects and writes an atlas, and where those are is the caller's
+  # business.
+  scripts/install.sh --prefix /usr --destdir "$pkgdir" --no-build
+}

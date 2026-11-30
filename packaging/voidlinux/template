@@ -1,0 +1,38 @@
+# Template file for 'work-atlas'
+#
+# SPDX-License-Identifier: MIT
+# Copyright © 2026 Josep Bigorra <jjbigorra@gmail.com>
+#
+# work-atlas is one static binary that reads a directory of projects and writes
+# an atlas of them: HTML, Markdown, Mermaid, SVG and optional videos.  It needs
+# no display and no daemon, so a run over a checkout of projects is as safe on
+# Void as it is anywhere else; the videos additionally want ffmpeg and Chrome,
+# which are optional and deliberately not named as depends.
+#
+# Copy this file to void-packages/srcpkgs/work-atlas/template, then
+# `./xbps-src pkg work-atlas`.  The checksum below is `skip' until the tag the
+# release names exists: `xgensum -i work-atlas' fills it from GitHub's
+# immutable tag archive.
+pkgname=work-atlas
+version=0.4.0
+revision=1
+build_style=cargo
+hostmakedepends="cargo"
+makedepends="rust"
+short_desc="Generate architecture, domain and dependency documentation from projects"
+maintainer="Josep Bigorra <jjbigorra@gmail.com>"
+license="MIT"
+homepage="https://github.com/jjba23/work-atlas"
+changelog="https://raw.githubusercontent.com/jjba23/work-atlas/trunk/NEWS.org"
+distfiles="${homepage}/archive/refs/tags/v${version}.tar.gz"
+checksum=skip
+
+do_install() {
+	# scripts/install.sh stages the binary, the documents and the licence: the
+	# same tree the Guix and Nix recipes install.  The cargo build style
+	# compiles into target/$RUST_TARGET/release, and --binary names that binary
+	# so nothing is compiled twice.  The documents and the licence arrive with
+	# it, so vdoc and vlicense would only copy the same bytes.
+	scripts/install.sh --prefix=/usr --destdir="${DESTDIR}" \
+		--binary="target/${RUST_TARGET}/release/${pkgname}"
+}

@@ -1,0 +1,2 @@
+addFilter("spelling-error .*atlas")
+addFilter("spelling-error .*Mermaid")

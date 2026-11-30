@@ -1,0 +1,83 @@
+#
+# spec file for package work-atlas
+#
+# Copyright (c) 2026 SUSE LLC and contributors
+#
+# All modifications and additions to the file contributed by third parties
+# remain the property of their copyright owners, unless otherwise agreed
+# upon. The license for this file, and modifications and additions to the
+# file, is the same license as for the pristine package itself (unless the
+# license for the pristine package is not an Open Source License, in which
+# case the license is the MIT License). An "Open Source License" is a
+# license that conforms to the Open Source Definition (Version 1.9)
+# published by the Open Source Initiative.
+
+# Please submit bugfixes or comments via http://bugs.opensuse.org/
+#
+
+Name:           work-atlas
+Version:        0.4.0
+Release:        0
+Summary:        Generate architecture, domain and dependency documentation from projects
+License:        MIT
+URL:            https://github.com/jjba23/work-atlas
+Source0:        %{name}-%{version}.tar.gz
+BuildRequires:  cargo
+BuildRequires:  gcc
+BuildRequires:  rust
+
+%description
+work-atlas reads a directory of projects and writes, as Markdown, styled HTML,
+Mermaid diagrams, SVG images and videos, what each project is: its modules and
+public API, its dependencies and their version drift, its architecture and
+design patterns, its external systems and domain language, and the relations
+between projects that share a dependency or a word.
+
+It is one static binary.  The analysis is heuristic and static -- regular
+expressions and paren matching over source files, manifests, OpenAPI documents
+and Org notes -- and the pages are converted in-process, so there is no pandoc
+in the loop.  Chrome and ffmpeg are optional: with them the run also renders
+explainer videos, and without them every page is still written.
+
+%prep
+%autosetup
+
+%build
+# rpm 4.20 and later extract into a per-package build directory and leave the
+# working directory there; older versions leave it one level above.
+[ -d %{name}-%{version} ] && cd %{name}-%{version} || true
+
+# `cargo build' fetches crates.io, which an OBS build cannot reach: vendor the
+# registry (the cargo_vendor service, or cargo vendor plus a .cargo/config.toml
+# source replacement) and add --offline to this command and to %check.
+cargo build --release --locked --bin work-atlas
+
+%check
+# rpm 4.20 and later extract into a per-package build directory and leave the
+# working directory there; older versions leave it one level above.
+[ -d %{name}-%{version} ] && cd %{name}-%{version} || true
+
+# The suite writes its atlases into temporary directories and asks for the home
+# directory, which it refuses to wipe: without one, that refusal fails the run.
+export HOME="$PWD"
+cargo test --locked
+
+%install
+# rpm 4.20 and later extract into a per-package build directory and leave the
+# working directory there; older versions leave it one level above.
+[ -d %{name}-%{version} ] && cd %{name}-%{version} || true
+
+# One installer for every recipe: scripts/install.sh stages the binary, the
+# documents and the licence.
+scripts/install.sh --prefix /usr --destdir %{buildroot} --no-build
+
+%files
+%license %{_datadir}/licenses/%{name}/LICENSE
+%{_datadir}/doc/%{name}
+%{_bindir}/work-atlas
+
+%changelog
+* Mon Nov 30 2026 Josep Bigorra <jjbigorra@gmail.com> - 0.4.0
+- Initial package: the atlas of a directory of projects, written as HTML,
+  Markdown, Mermaid diagrams, SVG images and optional videos, from one static
+  binary

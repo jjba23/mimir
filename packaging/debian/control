@@ -1,0 +1,28 @@
+Source: work-atlas
+Section: doc
+Priority: optional
+Maintainer: Josep Bigorra <jjbigorra@gmail.com>
+Build-Depends: debhelper-compat (= 13),
+               cargo,
+               rustc
+Standards-Version: 4.6.2
+Homepage: https://github.com/jjba23/work-atlas
+Rules-Requires-Root: no
+
+Package: work-atlas
+Architecture: any
+Depends: ${shlibs:Depends}, ${misc:Depends}
+Recommends: ffmpeg, curl
+Description: generate architecture and domain documentation from a directory of projects
+ work-atlas reads a directory of projects and writes, as Markdown, styled HTML,
+ Mermaid diagrams, SVG images and videos, what each project is: its modules and
+ public API, its dependencies and their version drift, its architecture and
+ design patterns, its external systems and domain language, and the relations
+ between projects that share a dependency or a word.
+ .
+ It is one static binary. The analysis is heuristic and static -- regular
+ expressions and paren matching over source files, manifests, OpenAPI documents
+ and Org notes -- and the pages are converted in-process, so there is no pandoc
+ in the loop and nothing to install beside it.  Chrome and ffmpeg are optional:
+ with them the run also renders explainer videos, and without them every page is
+ still written.

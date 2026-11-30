@@ -1,0 +1,230 @@
+#+title: work-atlas
+#+subtitle: One binary that reads a directory of projects and writes their atlas
+#+author: Josep Bigorra
+#+email: jjbigorra@gmail.com
+#+language: en
+#+options: toc:2 num:nil
+
+[[./badges/license-mit.svg]] [[./badges/version-0.5.0.svg]] [[./badges/rust-1.92+.svg]] [[./badges/cargo-test.svg]] [[./badges/byggsteg.svg]] [[./badges/guix-guix-scm.svg]] [[./badges/nix-flake.svg]] [[./badges/platform-linux.svg]]
+
+/Read a directory of projects once and get a browsable atlas of what is in
+them: what each one is, how it is put together, what it depends on, what it
+shares with its neighbours, and what words it uses for its own domain./
+
+work-atlas scans project directories (default =~/Work=; any number via
+=--source=) and generates, into =~/Documents/work-atlas=:
+
+- Markdown *and* styled HTML (sidebar, dark mode, Mermaid rendering) for every
+  project plus index, system map, domain overview and glossary
+- Mermaid diagrams (embedded and as =diagrams/*.mmd=): system map, request flow,
+  package structure, domain class diagram
+- SVG images (=assets/=): system map, per-project relations graph, language
+  breakdown per project
+- Explainer videos (=videos/*.mp4=): one overview and one per project (slides
+  rendered by headless Chrome, assembled by =ffmpeg=)
+
+A single self-contained Rust binary: no pandoc, no runtime dependencies.
+Optional external tools: Google Chrome and =ffmpeg= (videos), =curl= (one-time
+download of Mermaid for offline diagrams).
+
+* What is extracted
+
+- *Kotlin/Java services:* classes, entities, enums (with KDoc), REST endpoints
+  (annotations and OpenAPI files), Kafka topics, MongoDB collections, notable
+  dependencies, layers and package structure.
+- *Scheme (Guile) and Emacs Lisp:* modules, public API (name, kind, signature,
+  docstring, documented %), interactive commands, records and structs as domain
+  concepts, libraries used, test counts and test files.
+- *Org and docs:* =README.org= parsing, Org notes with open and done TODO counts,
+  release headings from =CHANGELOG= and =NEWS=, =VISION.md= summary.
+- *All languages:* TODO and FIXME markers, tooling tags (Maven, Gradle, Guix,
+  Nix, Maak, Docker, Helm, Terraform...), project-to-project references.
+- *Dependencies:* structured list with versions and scopes from =pom.xml=,
+  Gradle, =package.json=, =requirements.txt=, Guix manifests and channels, Nix
+  flakes and Elisp lock files; cross-project shared dependencies and *version
+  drift*.
+- *Architecture:* detected styles (layered, hexagonal, event-driven, CQRS, REST
+  service, modular, IaC...), component dependency graph from imports (Kotlin and
+  Java packages, Scheme modules, Elisp features) with fan-in, fan-out and
+  instability metrics and *dependency cycles*, framework stereotypes, type
+  hierarchy (extends and implements), key operations per class.
+- *Design patterns:* factories, builders, strategies, adapters and ports,
+  repositories, rules and specifications, value objects, sealed hierarchies,
+  macros and DSLs, generic functions, hooks.
+- *Integrations and runtime:* external systems (databases, brokers, cloud,
+  observability), Kafka topics consumed and produced, referenced hosts,
+  environment variables and config properties, GitHub workflows (triggers, jobs,
+  reusable workflows), Dockerfiles, Helm charts, Terraform resources, Kubernetes
+  kinds, ADRs.
+- *Domain language:* acronyms and defined terms from docs, tf-idf distinctive
+  vocabulary per project, cross-project concept map, context map (projects sharing
+  domain concepts), glossary.
+
+* HTML features
+
+- Sidebar search over projects, concepts, endpoints, topics, collections,
+  modules, public symbols, dependencies, config keys, systems, patterns,
+  decisions, acronyms and vocabulary (press =/=)
+- An *Architecture* page: styles per project, shared dependencies and drift,
+  external-systems matrix, pattern totals, context map
+- Clickable system map with hover highlighting and filters (project kind, minimum
+  references, focus text)
+- Per-project relations graph (referenced by and references)
+- Sortable and filterable tables, on-page contents
+- Offline Mermaid: =mermaid.min.js= is downloaded once to =~/.cache/workatlas=
+  and copied to =assets/=; falls back to the CDN if unavailable
+
+* Install
+
+** From source
+
+#+begin_src sh
+cargo build --locked --release          # or plain cargo (Rust 1.92+)
+scripts/install.sh                      # --prefix, --destdir, --binary, --no-build
+#+end_src
+
+=scripts/install.sh= is the one installer every recipe uses: the same tree is
+staged by the PKGBUILD, the debhelper package, the RPM spec and the xbps-src
+template under =packaging/=, so what a distribution installs is what this
+repository installs.
+
+** Guix
+
+#+begin_src sh
+guix time-machine --channels=channels.scm -- build -f guix.scm
+#+end_src
+
+** Nix
+
+#+begin_src sh
+nix build                                              # callPackage ./default.nix
+nix develop                                            # dev shell: cargo, clippy, rustfmt, rust-analyzer, ffmpeg
+nix run github:jjba23/work-atlas -- --no-video         # straight from the flake
+#+end_src
+
+** Distributions
+
+=packaging/= carries the Arch =PKGBUILD=, the Debian source package, the openSUSE
+spec and the Void Linux template.  =scripts/distro-build.sh= builds each one in
+its distribution's own container, installs the package and asks the installed
+binary for its version, which is how the four recipes are checked against each
+other.
+
+* Usage
+
+#+begin_src sh
+work-atlas                                  # everything in ~/Work -> ~/Documents/work-atlas
+work-atlas --no-video                       # skip videos (much faster)
+work-atlas -j 4                             # limit parallel workers
+work-atlas --source ~/Work ~/Hacking        # several roots in one atlas
+work-atlas --source ~/Hacking --out ~/Documents/work-atlas-hacking
+work-atlas --only ah-mdm-sourcing-ctms-request-handler --no-video
+work-atlas --offline                        # never download Mermaid (CDN fallback); same as WORK_ATLAS_OFFLINE=1
+work-atlas --dump-json analysis.json        # also dump the raw analysis for debugging
+open ~/Documents/work-atlas/index.html
+#+end_src
+
+A partial run (=--only=, or a different =--source=) rewrites the whole output for
+just those projects, so use a separate =--out= if you want to keep a full atlas.
+
+*The output directory is wiped at the start of every run*, so stale pages never
+survive.  As a safeguard, a non-empty directory is only wiped if it looks like a
+previous atlas (it has a =.work-atlas= marker, or =index.html= plus =assets/=);
+the run refuses to wipe your home directory, the current directory, a source
+directory or any directory containing one.
+
+* Performance
+
+Projects are analyzed in parallel (=-j N=, default = CPU count; =-j 1= is serial
+and gives identical output); every text file is read once and shared by all
+extractors; project references are found with one Aho-Corasick pass per file;
+Markdown is converted in-process (pulldown-cmark) and pages are written in
+parallel; videos render up to four at a time.  A full =--no-video= run over ~40
+projects takes about 1.5 s (the Python implementation took ~4 s); the run prints
+per-phase timings.  A project that fails to analyze is reported and skipped
+instead of aborting the run.
+
+Environment: =WORK_ATLAS_CACHE_DIR= overrides the cache directory (default
+=~/.cache/workatlas=, holds =mermaid.min.js=); =WORK_ATLAS_OFFLINE=1= is the same
+as =--offline=.
+
+* Limits
+
+Analysis is heuristic and static: regular expressions and paren matching over
+Kotlin, Java, Scheme and Elisp sources, manifests, OpenAPI files, YAML and Org.
+The "explanations" are templated from what was found; domain definitions come
+from KDoc and docstrings, so undocumented code shows no description.  Project
+relations come from names mentioned in other projects' files, not from runtime
+tracing.  Without internet on the first run, Mermaid in the HTML loads from a
+CDN, so offline you only get the static SVG images (the =.mmd= sources remain).
+
+* Development
+
+=maak= holds the tasks this checkout keeps:
+
+#+begin_src sh
+maak build        # cargo build --locked
+maak test         # cargo test --locked
+maak lint         # clippy, warnings fatal
+maak fmt          # cargo fmt --all
+maak check        # formatted, linted and passing: the gate a release passes
+#+end_src
+
+The three commands without =maak= say the same thing, and are what a patch runs
+before it is sent:
+
+#+begin_src sh
+cargo fmt --all --check
+cargo clippy --all-targets --locked -- -D warnings
+cargo test --locked
+#+end_src
+
+Layout: =model.rs= (data model), =textutil.rs= (shared helpers), =analyze.rs=
+(per-project scan), =lisp.rs= (Scheme, Emacs Lisp, Org), =deep/manifests.rs=
+(dependencies, systems, runtime, glossary) and =deep/structure.rs= (JVM details,
+architecture, patterns, insights), =render/= (markdown pages, SVG, Mermaid →
+=Site=), =html.rs= (Markdown → HTML, shell, search index), =media.rs= (videos),
+=cli.rs=.
+
+* Releasing
+
+One ritual, the same in every repository of this workshop:
+
+#+begin_src sh
+maak version                 # the version this checkout would be released as
+maak version-check           # do the files that name the version agree?
+maak sync-version            # write the version into its copies
+maak release 0.5.0 "notes"   # the copies, the notes, the gate, the commit,
+                             # the tag, the push and the release on the forge
+#+end_src
+
+The version is written by hand once, in =Cargo.toml=; =default.nix=, =guix.scm=
+and the four distribution recipes carry a copy that =maak= finds by regular
+expression and rewrites.  The version badge under =badges/= is a copy kept by
+hand: it carries the version in its *name* as well as in its text, and a rename
+the README links to would be a link to nothing.
+=scripts/release.sh= does the same work by hand (=check=, =set-version=,
+=verify=, =publish=) for anyone without =maak=.
+
+* Contributing
+
+Yes, please.  work-atlas is a pile of small, readable extractors, and the
+easiest patch is a new one: a language, a manifest format, a documentation
+convention, a diagram worth drawing.
+
+- *Found a bug?*  Open an issue with the =--dump-json= output for the project
+  that went wrong, your =work-atlas --version=, and what you expected to see.
+- *Have a patch?*  Send a pull request.  Keep commits focused; the log is prose.
+- *Adding an extractor?*  It goes in the extractor for its language, the
+  integration test in =tests/pipeline.rs= proves it end to end, and a line in
+  =NEWS.org= says what it now finds.
+
+* License
+
+MIT.  See [[file:LICENSE][LICENSE]].
+
+#+begin_quote
+Copyright © 2026 Josep Bigorra <jjbigorra@gmail.com>
+#+end_quote
+
+Use it, fork it, ship it, rename it — just keep the notice.
