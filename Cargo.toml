@@ -1,6 +1,6 @@
 [package]
 name = "work-atlas"
-version = "0.3.0"
+version = "0.4.0"
 edition = "2024"
 description = "Scan project directories and generate architecture, domain and dependency documentation, diagrams, glossary and videos"
 license = "MIT"
@@ -34,6 +34,24 @@ codegen-units = 1
 
 [lints.rust]
 unsafe_code = "forbid"
+missing_docs = "warn"
+unused_must_use = "deny"
 
 [lints.clippy]
 all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+# Safety: production code must not panic on user data (tests may unwrap/index).
+unwrap_used = "warn"
+expect_used = "warn"
+panic = "warn"
+indexing_slicing = "warn"
+# Counts and indices here are small; the casts are intentional and checked by tests.
+cast_precision_loss = "allow"
+cast_possible_truncation = "allow"
+cast_sign_loss = "allow"
+# Style lints that add noise without value for this code base.
+module_name_repetitions = "allow"
+similar_names = "allow"
+many_single_char_names = "allow"
+too_many_lines = "allow"
+missing_panics_doc = "allow"

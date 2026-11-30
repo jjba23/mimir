@@ -49,14 +49,20 @@ fn is_space(b: u8) -> bool {
     matches!(b, b' ' | b'\t' | b'\n' | 0x0b | 0x0c | b'\r' | 0x1c..=0x1f)
 }
 
+/// Byte `i` of `b`, or `0` when out of range (never matches a syntax character).
+fn at(b: &[u8], i: usize) -> u8 {
+    b.get(i).copied().unwrap_or(0)
+}
+
 /// Index just past the s-expression that begins at `text[start]` (`(` or `[`); skips strings, `;` comments and `#\x`
 /// character literals. Returns the scan limit when the form is unbalanced.
+#[must_use]
 pub fn form_end(text: &str, start: usize, limit: usize) -> usize {
     let b = text.as_bytes();
     let n = b.len().min(start.saturating_add(limit));
     let (mut depth, mut i) = (0i32, start);
     while i < n {
-        let c = b[i];
+        let c = at(b, i);
         if c == b'\\' {
             i += 2;
             continue;
@@ -68,12 +74,12 @@ pub fn form_end(text: &str, start: usize, limit: usize) -> usize {
         match c {
             b'"' => {
                 i += 1;
-                while i < n && b[i] != b'"' {
-                    i += if b[i] == b'\\' { 2 } else { 1 };
+                while i < n && at(b, i) != b'"' {
+                    i += if at(b, i) == b'\\' { 2 } else { 1 };
                 }
             }
             b';' => {
-                while i < n && b[i] != b'\n' {
+                while i < n && at(b, i) != b'\n' {
                     i += 1;
                 }
             }
@@ -97,17 +103,18 @@ fn form_at(text: &str, start: usize) -> &str {
 }
 
 /// Depth-1 items of a form: atoms, strings and nested s-expressions (as text).
+#[must_use]
 pub fn toplevel(form: &str) -> Vec<&str> {
     let b = form.as_bytes();
     let n = b.len().saturating_sub(1);
     let mut items = Vec::new();
     let mut i = 1;
     while i < n {
-        let c = b[i];
+        let c = at(b, i);
         if is_space(c) {
             i += 1;
         } else if c == b';' {
-            while i < n && b[i] != b'\n' {
+            while i < n && at(b, i) != b'\n' {
                 i += 1;
             }
         } else if c == b'(' || c == b'[' {
@@ -116,8 +123,8 @@ pub fn toplevel(form: &str) -> Vec<&str> {
             i = e;
         } else if c == b'"' {
             let mut j = i + 1;
-            while j < n && b[j] != b'"' {
-                j += if b[j] == b'\\' { 2 } else { 1 };
+            while j < n && at(b, j) != b'"' {
+                j += if at(b, j) == b'\\' { 2 } else { 1 };
             }
             items.push(sub(form, i, j + 1));
             i = j + 1;
@@ -129,7 +136,7 @@ pub fn toplevel(form: &str) -> Vec<&str> {
             i = e;
         } else {
             let mut j = i;
-            while j < n && !is_space(b[j]) && b[j] != b'(' && b[j] != b')' {
+            while j < n && !is_space(at(b, j)) && at(b, j) != b'(' && at(b, j) != b')' {
                 j += 1;
             }
             items.push(sub(form, i, j));
@@ -228,10 +235,10 @@ fn module_exports(form: &str, out: &mut BTreeSet<String>) {
 fn export_close(form: &str, open: usize) -> Option<usize> {
     let b = form.as_bytes();
     for q in open + 1..b.len() {
-        match b[q] {
+        match at(b, q) {
             b'#' => return None,
             b')' => {
-                let rest = form[q + 1..].trim_start();
+                let rest = form.get(q + 1..).unwrap_or("").trim_start();
                 if rest.starts_with("#:") || rest == ")" || rest == ")\n" {
                     return Some(q);
                 }
@@ -296,7 +303,10 @@ fn record_fields(items: &[&str]) -> Vec<(String, String)> {
     for spec in items.iter().skip(4).filter(|s| s.starts_with('(')) {
         let parts = toplevel(spec);
         if let Some(first) = parts.first() {
-            fields.push((first.to_string(), parts[1..].join(" ")));
+            fields.push((
+                first.to_string(),
+                parts.iter().skip(1).copied().collect::<Vec<_>>().join(" "),
+            ));
         }
     }
     fields.truncate(14);
@@ -315,9 +325,10 @@ pub fn scheme_file(rel: &str, text: &str) -> LispFile {
     scheme_modules(rel, text, &mut res, &mut exports);
     scheme_use_modules(text, &mut res);
     for m in SCM_DEF.captures_iter(text) {
-        let (Some(whole), kw, name) = (m.get(0), &m[1], &m[2]) else {
+        let (Some(whole), Some(kw), Some(name)) = (m.get(0), m.get(1), m.get(2)) else {
             continue;
         };
+        let (kw, name) = (kw.as_str(), name.as_str());
         let form = form_at(text, whole.start());
         let items = toplevel(form);
         if kw == "define-record-type" {
@@ -333,8 +344,11 @@ pub fn scheme_file(rel: &str, text: &str) -> LispFile {
             continue;
         }
         let mut doc = String::new();
-        if items.len() > 3 && items[1].starts_with('(') && items[2].starts_with('"') {
-            doc = first_sentence(&unquote(items[2]));
+        if let (true, Some(sig), Some(d)) = (items.len() > 3, items.get(1), items.get(2))
+            && sig.starts_with('(')
+            && d.starts_with('"')
+        {
+            doc = first_sentence(&unquote(d));
         }
         if doc.is_empty() {
             doc = comment_before(text, whole.start());
@@ -424,7 +438,7 @@ pub fn elisp_file(rel: &str, text: &str) -> LispFile {
         let keep = base.chars().count().saturating_sub(3);
         vec![base.chars().take(keep).collect()]
     } else {
-        feats.iter().map(|s| s.to_string()).collect()
+        feats.iter().map(std::string::ToString::to_string).collect()
     };
     let doc = HEADER
         .captures(text)
@@ -505,14 +519,17 @@ fn org_keyword(text: &str, key: &str) -> Option<String> {
     rx.captures(text).map(|c| c[1].trim().to_string())
 }
 
+/// The Org emphasis regex (constant pattern, so a failure is a programming error).
+#[allow(clippy::expect_used)] // static pattern only
+fn emphasis_re() -> fancy_regex::Regex {
+    fancy_regex::Regex::new(r"([/~=*_+])(\S[^/~=*_+]*?\S|\S)\1").expect("invalid emphasis regex")
+}
+
 /// Strip Org inline markup (links and emphasis) from one paragraph.
 fn strip_org_markup(para: &str) -> String {
     static LINK_DESC: LazyLock<Regex> = LazyLock::new(|| re(r"\[\[[^\]]*\]\[([^\]]+)\]\]"));
     static LINK: LazyLock<Regex> = LazyLock::new(|| re(r"\[\[([^\]]+)\]\]"));
-    static EMPHASIS: LazyLock<fancy_regex::Regex> = LazyLock::new(|| {
-        fancy_regex::Regex::new(r"([/~=*_+])(\S[^/~=*_+]*?\S|\S)\1")
-            .unwrap_or_else(|e| panic!("invalid emphasis regex: {e}"))
-    });
+    static EMPHASIS: LazyLock<fancy_regex::Regex> = LazyLock::new(emphasis_re);
     let p = LINK_DESC.replace_all(para, "$1");
     let p = LINK.replace_all(&p, "$1");
     EMPHASIS.replace_all(&p, "$2").into_owned()
@@ -569,6 +586,14 @@ pub fn release_headings(text: &str) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn scanners_survive_truncated_input() {
+        for s in ["(", "(\"", "(\\", "(#\\", "(a ;c", "(\"abc\\", "é(é"] {
+            let _ = form_end(s, 0, 100);
+            let _ = toplevel(s);
+        }
+        assert_eq!(form_end("(a) b", 0, 100), 3);
+    }
     use super::*;
 
     #[test]
@@ -596,9 +621,9 @@ mod tests {
             ),
             vec!["define", "(f x)", "\"doc\"", "'sym", "'(1 2)", "[a b]", "z"]
         );
-        assert!(toplevel("()").is_empty());
-        assert!(toplevel("(").is_empty());
-        assert!(toplevel("").is_empty());
+        assert_eq!(toplevel("()"), [] as [&str; 0]);
+        assert_eq!(toplevel("("), [] as [&str; 0]);
+        assert_eq!(toplevel(""), [] as [&str; 0]);
     }
 
     #[test]
@@ -788,6 +813,6 @@ mod tests {
         let h = release_headings(&t);
         assert_eq!(h.len(), 6);
         assert_eq!(&h[..2], ["1.2.3 - today", "v2.0"]);
-        assert!(release_headings("nothing").is_empty());
+        assert_eq!(release_headings("nothing"), [] as [std::string::String; 0]);
     }
 }

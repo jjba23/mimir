@@ -401,32 +401,42 @@ const NOISE_HOSTS: [&str; 26] = [
 ];
 
 /// All [`SYSTEMS`] patterns compiled once as a case-insensitive set (index = position in `SYSTEMS`).
-static SYSTEM_SET: LazyLock<RegexSet> = LazyLock::new(|| {
+static SYSTEM_SET: LazyLock<RegexSet> = LazyLock::new(build_system_set);
+
+/// Compile the static [`SYSTEMS`] patterns; they are constants, so failure is a programming error.
+#[allow(clippy::expect_used)] // static patterns only; never depends on input
+fn build_system_set() -> RegexSet {
     RegexSetBuilder::new(SYSTEMS.iter().map(|(_, p)| *p))
         .case_insensitive(true)
         .build()
-        .unwrap_or_else(|e| panic!("invalid system patterns: {e}"))
-});
+        .expect("invalid system patterns")
+}
 
 /// The first 60 000 characters of `t`.
 fn head_chars(t: &str, n: usize) -> &str {
-    t.char_indices().nth(n).map_or(t, |(i, _)| &t[..i])
+    t.char_indices()
+        .nth(n)
+        .map_or(t, |(i, _)| t.get(..i).unwrap_or(t))
 }
 
 /// External systems (databases, brokers, cloud, tooling) evidenced by dependency names or configuration text.
 pub fn external_systems(dep_names: &[String], cfg_texts: &[(String, String)]) -> Vec<External> {
     let mut evidence: Vec<Option<String>> = vec![None; SYSTEMS.len()];
     for d in dep_names {
-        for i in SYSTEM_SET.matches(&d.to_lowercase()).iter() {
-            evidence[i].get_or_insert_with(|| format!("dependency {d}"));
+        for i in &SYSTEM_SET.matches(&d.to_lowercase()) {
+            if let Some(e) = evidence.get_mut(i) {
+                e.get_or_insert_with(|| format!("dependency {d}"));
+            }
         }
     }
     for (rel, t) in cfg_texts {
         if evidence.iter().all(Option::is_some) {
             break;
         }
-        for i in SYSTEM_SET.matches(head_chars(t, 60_000)).iter() {
-            evidence[i].get_or_insert_with(|| rel.clone());
+        for i in &SYSTEM_SET.matches(head_chars(t, 60_000)) {
+            if let Some(e) = evidence.get_mut(i) {
+                e.get_or_insert_with(|| rel.clone());
+            }
         }
     }
     SYSTEMS
@@ -442,6 +452,7 @@ pub fn external_systems(dep_names: &[String], cfg_texts: &[(String, String)]) ->
 }
 
 /// Hosts referenced in code/config (noise hosts filtered), most common first, at most `limit`.
+#[must_use]
 pub fn outbound_hosts(texts: &[(String, String)], limit: usize) -> Vec<(String, usize)> {
     static HOST: LazyLock<Regex> =
         LazyLock::new(|| re(r"https?://([A-Za-z0-9][A-Za-z0-9.\-]*\.[A-Za-z]{2,})"));
@@ -518,22 +529,33 @@ pub fn env_and_config(texts: &[(String, String)]) -> Vec<ConfigKey> {
 // ====================================================================== delivery / runtime
 
 /// The part of a workflow file that follows its top-level `on:` key, up to the next top-level key.
+/// Terraform file check; deliberately case-sensitive to keep output identical.
+#[allow(clippy::case_sensitive_file_extension_comparisons)]
+fn ends_with_tf(base: &str) -> bool {
+    base.ends_with(".tf")
+}
+
 fn workflow_on_block(t: &str) -> &str {
     static ON: LazyLock<Regex> = LazyLock::new(|| re(r"(?m)^on:"));
     let Some(m) = ON.find(t) else { return "" };
-    let rest = &t[m.end()..];
+    let Some(rest) = t.get(m.end()..) else {
+        return "";
+    };
     let start = m.end() + (rest.len() - rest.trim_start().len());
-    let b = t.as_bytes();
+    let Some(tail) = t.get(start..) else {
+        return "";
+    };
     // Lazily extend to the next line that starts with a non-space character (a sentinel line ends the file).
+    let mut prev = t.get(..start).and_then(|h| h.chars().next_back());
     let mut end = t.len();
-    for (i, c) in t[start..].char_indices() {
-        let p = start + i;
-        if p > 0 && b[p - 1] == b'\n' && !c.is_whitespace() {
-            end = p;
+    for (i, c) in tail.char_indices() {
+        if prev == Some('\n') && !c.is_whitespace() {
+            end = start + i;
             break;
         }
+        prev = Some(c);
     }
-    &t[start..end]
+    t.get(start..end).unwrap_or("")
 }
 
 fn workflow(rel: &str, base: &str, t: &str) -> Workflow {
@@ -604,7 +626,7 @@ pub fn runtime_info(texts: &[(String, String)]) -> Runtime {
             rt.docker.push(dockerfile(rel, t));
         } else if base == "Chart.yaml" {
             rt.helm.push(helm_chart(rel, t));
-        } else if base.ends_with(".tf") {
+        } else if ends_with_tf(base) {
             all(&RESOURCE, t).for_each(|r| tf.bump(r));
             all(&MODULE, t).for_each(|m| tf.bump(&format!("module:{m}")));
         } else if is_yaml && API_VERSION.is_match(t) {
@@ -619,6 +641,7 @@ pub fn runtime_info(texts: &[(String, String)]) -> Runtime {
 // ====================================================================== decisions
 
 /// Architecture decision records found under `adr/`, `adrs/` or `decision(s)/` directories.
+#[must_use]
 pub fn decisions(texts: &[(String, String)]) -> Vec<Decision> {
     static DIR: LazyLock<Regex> = LazyLock::new(|| re(r"(?i)(^|/)(adr|adrs|decisions?)/"));
     static TITLE: LazyLock<Regex> = LazyLock::new(|| re(r"(?m)^(?:#|\*)\s+(.+)$"));
@@ -790,14 +813,14 @@ mod tests {
 
     #[test]
     fn maven_with_properties_parent_and_managed() {
-        let pom = r#"<project><parent><groupId>o</groupId><artifactId>boot-parent</artifactId><version>3.1</version></parent>
+        let pom = r"<project><parent><groupId>o</groupId><artifactId>boot-parent</artifactId><version>3.1</version></parent>
 <properties><kotlin.version>1.9</kotlin.version></properties>
 <dependencyManagement><dependencies><dependency><groupId>g</groupId><artifactId>bom</artifactId><version>1</version></dependency></dependencies></dependencyManagement>
 <dependencies>
 <dependency><groupId>org.jetbrains</groupId><artifactId>kotlin</artifactId><version>${kotlin.version}</version></dependency>
 <dependency><artifactId>nogroup</artifactId><version>${unknown}</version><scope>test</scope></dependency>
 <dependency><groupId>x</groupId></dependency>
-</dependencies></project>"#;
+</dependencies></project>";
         let d = parse_deps("a/pom.xml", pom);
         assert_eq!(
             names(&d),
@@ -942,7 +965,10 @@ mod tests {
             ]
         );
         assert_eq!(outbound_hosts(&texts, 1).len(), 1);
-        assert!(outbound_hosts(&[], 5).is_empty());
+        assert_eq!(
+            outbound_hosts(&[], 5),
+            [] as [(std::string::String, usize); 0]
+        );
     }
 
     #[test]
@@ -971,7 +997,10 @@ mod tests {
 
     #[test]
     fn config_keys_capped_at_120() {
-        let src: String = (0..200).map(|i| format!("${{KEY_{i:03}}} ")).collect();
+        let src: String = (0..200)
+            .map(|i| format!("${{KEY_{i:03}}} "))
+            .collect::<Vec<_>>()
+            .concat();
         let c = env_and_config(&[t("a.sh", &src)]);
         assert_eq!(c.len(), 120);
         assert_eq!(c[119].key, "KEY_119");

@@ -4,6 +4,7 @@
 //! videos can be rendered in parallel. Failures (no Chrome, Chrome crashes, ffmpeg errors) never panic: a video that
 //! cannot be produced is simply not counted.
 
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -28,6 +29,8 @@ pub const CHROME_CANDIDATES: [&str; 3] = [
 const MAX_VIDEO_THREADS: usize = 4;
 /// Give up on a single screenshot after this long.
 const SHOT_TIMEOUT: Duration = Duration::from_secs(60);
+/// Give up on the ffmpeg encode after this long.
+const FFMPEG_TIMEOUT: Duration = Duration::from_secs(120);
 
 const SLIDE_HEAD: &str = "<!doctype html><meta charset=utf-8><style>
 html,body{margin:0;width:1280px;height:720px;overflow:hidden;font-family:-apple-system,Helvetica,Arial,sans-serif;color:#e2e8f0;
@@ -43,6 +46,7 @@ const SLIDE_TAIL: &str = "</div><div class=foot>Work Atlas</div></body>";
 pub type Slide = (String, f64);
 
 /// Full HTML document of a slide with the given body.
+#[must_use]
 pub fn slide_html(body: &str) -> String {
     format!("{SLIDE_HEAD}{body}{SLIDE_TAIL}")
 }
@@ -79,12 +83,18 @@ pub fn find_chrome() -> Option<PathBuf> {
 }
 
 /// Whether both Chrome and ffmpeg are installed.
+#[must_use]
 pub fn available() -> bool {
     find_chrome().is_some() && which("ffmpeg").is_some()
 }
 
 /// Run `cmd` to completion with a timeout, discarding its output; kills it on timeout.
-fn run_with_timeout(cmd: &mut Command, timeout: Duration) -> Result<bool> {
+///
+/// Returns `Ok(true)` on a successful exit, `Ok(false)` on failure or timeout.
+///
+/// # Errors
+/// Fails when the process cannot be spawned (e.g. the binary is missing) or waited on.
+pub fn run_with_timeout(cmd: &mut Command, timeout: Duration) -> Result<bool> {
     let mut child = cmd
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -131,6 +141,10 @@ impl Drop for TempDir {
 }
 
 /// Screenshot an HTML document with headless Chrome into `png`; `tmp` holds the page and the Chrome profile.
+///
+/// # Errors
+/// Fails when the page cannot be written or Chrome cannot be started; a Chrome crash or timeout is not an error
+/// here (the caller checks that `png` exists).
 pub fn shot(chrome: &Path, html: &str, png: &Path, tmp: &Path) -> Result<()> {
     let stem = png.file_stem().and_then(|s| s.to_str()).unwrap_or("slide");
     let page = tmp.join(format!("{stem}.html"));
@@ -151,6 +165,7 @@ pub fn shot(chrome: &Path, html: &str, png: &Path, tmp: &Path) -> Result<()> {
 
 /// Contents of the ffmpeg concat list: each image with its duration; the last image is repeated without one
 /// (ffmpeg ignores the duration of the final entry otherwise).
+#[must_use]
 pub fn concat_list(frames: &[(PathBuf, f64)]) -> String {
     let mut lines: Vec<String> = frames
         .iter()
@@ -196,7 +211,7 @@ fn try_make_video(slides: &[Slide], out: &Path, chrome: &Path) -> Result<()> {
     .arg(&list)
     .args(["-vf", "fps=25,format=yuv420p", "-c:v", "libx264"])
     .arg(out);
-    if run_with_timeout(&mut cmd, Duration::from_secs(300))? {
+    if run_with_timeout(&mut cmd, FFMPEG_TIMEOUT)? {
         Ok(())
     } else {
         bail!("ffmpeg failed")
@@ -204,11 +219,13 @@ fn try_make_video(slides: &[Slide], out: &Path, chrome: &Path) -> Result<()> {
 }
 
 /// Build one video from slides; `false` when Chrome or ffmpeg fail (never panics).
+#[must_use]
 pub fn make_video(slides: &[Slide], out: &Path, chrome: &Path) -> bool {
     try_make_video(slides, out, chrome).is_ok()
 }
 
 /// Slides describing one project.
+#[must_use]
 pub fn project_slides(p: &Project) -> Vec<Slide> {
     let summary = p
         .meta
@@ -226,13 +243,7 @@ pub fn project_slides(p: &Project) -> Vec<Slide> {
         p.classes.len(),
         p.endpoints.len()
     );
-    let tech: String = p
-        .notable_deps
-        .iter()
-        .chain(&p.tags)
-        .take(14)
-        .map(|t| format!("<span class=k>{}</span>", escape(t)))
-        .collect();
+    let tech = tech_chips(p.notable_deps.iter().chain(&p.tags).take(14));
     let s2 = format!(
         "<h2>Technology</h2>{tech}<div style='margin-top:40px'>{}</div>",
         svg_language_bar(p).replace("#888", "#cbd5e1")
@@ -240,45 +251,24 @@ pub fn project_slides(p: &Project) -> Vec<Slide> {
     let mut slides = vec![(s1, 5.0), (s2, 5.0)];
     let cs = concepts(p, 8);
     if !cs.is_empty() {
-        let items: String = cs
-            .iter()
-            .map(|c| {
-                let doc = escape(&prefix(&c.doc, 90));
-                format!(
-                    "<li><b>{}</b> — {}</li>",
-                    escape(&c.name),
-                    if doc.is_empty() { "…" } else { &doc }
-                )
-            })
-            .collect();
+        let mut items = String::new();
+        for c in &cs {
+            let doc = escape(&prefix(&c.doc, 90));
+            let _ = write!(
+                items,
+                "<li><b>{}</b> — {}</li>",
+                escape(&c.name),
+                if doc.is_empty() { "…" } else { &doc }
+            );
+        }
         slides.push((format!("<h2>Domain concepts</h2><ul>{items}</ul>"), 7.0));
     }
     let mut extra = String::new();
-    if !p.topics.is_empty() {
-        extra += &format!(
-            "<p>Kafka: {}</p>",
-            escape(
-                &p.topics
-                    .iter()
-                    .take(4)
-                    .cloned()
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            )
-        );
-    }
-    if !p.collections.is_empty() {
-        extra += &format!(
-            "<p>MongoDB: {}</p>",
-            escape(
-                &p.collections
-                    .iter()
-                    .take(4)
-                    .cloned()
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            )
-        );
+    for (label, list) in [("Kafka", &p.topics), ("MongoDB", &p.collections)] {
+        if !list.is_empty() {
+            let names = list.iter().take(4).cloned().collect::<Vec<_>>().join(", ");
+            let _ = write!(extra, "<p>{label}: {}</p>", escape(&names));
+        }
     }
     if !extra.is_empty() {
         slides.push((format!("<h2>Data & messaging</h2>{extra}"), 4.0));
@@ -286,22 +276,26 @@ pub fn project_slides(p: &Project) -> Vec<Slide> {
     slides
 }
 
+/// `<span class=k>…</span>` chips for the given (escaped here) labels.
+fn tech_chips<'a>(labels: impl Iterator<Item = &'a String>) -> String {
+    labels.fold(String::new(), |mut acc, t| {
+        let _ = write!(acc, "<span class=k>{}</span>", escape(t));
+        acc
+    })
+}
+
 /// Slides for the portfolio overview video.
 pub fn overview_slides(projects: &[Project], edges: &[Edge], terms: &Terms) -> Vec<Slide> {
     let mut top: Vec<_> = terms.iter().collect();
     top.sort_by_key(|(_, st)| std::cmp::Reverse(st.score));
-    let chips: String = top
-        .iter()
-        .take(14)
-        .map(|(t, _)| format!("<span class=k>{}</span>", escape(t)))
-        .collect();
-    let kinds: String = KINDS
-        .iter()
-        .filter_map(|k| {
-            let n = projects.iter().filter(|p| p.kind == *k).count();
-            (n > 0).then(|| format!("<li>{}: {n}</li>", kind_label(k)))
-        })
-        .collect();
+    let chips = tech_chips(top.iter().take(14).map(|(t, _)| *t));
+    let mut kinds = String::new();
+    for k in KINDS {
+        let n = projects.iter().filter(|p| p.kind == k).count();
+        if n > 0 {
+            let _ = write!(kinds, "<li>{}: {n}</li>", kind_label(k));
+        }
+    }
     let loc: usize = projects.iter().map(Project::loc_total).sum();
     vec![
         (
@@ -322,6 +316,7 @@ pub fn overview_slides(projects: &[Project], edges: &[Edge], terms: &Terms) -> V
 
 /// Render an overview video and one per project into `out/videos`; returns how many videos were produced
 /// (0 when Chrome/ffmpeg are unavailable).
+#[must_use]
 pub fn render_videos(
     projects: &[Project],
     edges: &[Edge],
@@ -380,7 +375,7 @@ mod tests {
         assert_eq!(thousands(0), "0");
         assert_eq!(thousands(999), "999");
         assert_eq!(thousands(1000), "1,000");
-        assert_eq!(thousands(1234567), "1,234,567");
+        assert_eq!(thousands(1_234_567), "1,234,567");
     }
 
     #[test]
@@ -415,6 +410,12 @@ mod tests {
         assert!(t.elapsed() < Duration::from_secs(3));
         assert!(run_with_timeout(&mut Command::new("true"), Duration::from_secs(5)).unwrap());
         assert!(!run_with_timeout(&mut Command::new("false"), Duration::from_secs(5)).unwrap());
+    }
+
+    #[test]
+    fn missing_binary_is_error_not_panic() {
+        let mut c = Command::new("/nonexistent/definitely-missing-binary");
+        assert!(run_with_timeout(&mut c, Duration::from_secs(1)).is_err());
     }
 
     #[test]

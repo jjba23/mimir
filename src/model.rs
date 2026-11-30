@@ -4,6 +4,8 @@
 //! threads freely and dumped as JSON for debugging. Counters whose order matters (most common first) are stored as
 //! sorted `Vec`s; everything else uses `BTreeMap`/`BTreeSet` so output is deterministic.
 
+#![allow(missing_docs)] // plain data records: field names are self-describing
+
 use std::collections::BTreeMap;
 
 use serde::Serialize;
@@ -159,6 +161,7 @@ pub struct Runtime {
 }
 
 impl Runtime {
+    #[must_use]
     pub fn is_empty(&self) -> bool {
         self.workflows.is_empty()
             && self.docker.is_empty()
@@ -295,6 +298,7 @@ pub struct Project {
 
 impl Project {
     /// Lines of code excluding data/markup languages.
+    #[must_use]
     pub fn loc_total(&self) -> usize {
         const NOT_CODE: [&str; 7] = ["JSON", "Markdown", "XML", "HTML", "CSS", "Org", "Texinfo"];
         self.languages
@@ -350,6 +354,7 @@ pub struct AcronymAgg {
 
 impl AcronymAgg {
     /// The most frequently seen expansion (ties broken alphabetically).
+    #[must_use]
     pub fn best(&self) -> &str {
         self.expansions
             .iter()

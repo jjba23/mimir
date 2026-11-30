@@ -15,6 +15,7 @@ pub use svg::{svg_ego, svg_language_bar, svg_system};
 use crate::model::{ClassInfo, Project};
 
 /// Human label of a project kind (`app` → "Application / service", ...).
+#[must_use]
 pub fn kind_label(kind: &str) -> &'static str {
     match kind {
         "app" => "Application / service",
@@ -30,6 +31,7 @@ pub fn kind_label(kind: &str) -> &'static str {
 pub const KINDS: [&str; 6] = ["app", "infra", "docs", "test", "tooling", "other"];
 
 /// Colour of a project kind in diagrams.
+#[must_use]
 pub fn kind_color(kind: &str) -> &'static str {
     match kind {
         "app" => "#6366f1",
@@ -42,6 +44,7 @@ pub fn kind_color(kind: &str) -> &'static str {
 }
 
 /// Domain concepts of a project (entities, DTOs, enums, data classes), documented ones first, at most `limit`.
+#[must_use]
 pub fn concepts(p: &Project, limit: usize) -> Vec<&ClassInfo> {
     let mut cs: Vec<&ClassInfo> = p
         .classes
@@ -67,6 +70,7 @@ pub fn concepts(p: &Project, limit: usize) -> Vec<&ClassInfo> {
 }
 
 /// Python-compatible `html.escape` (`& < > " '`).
+#[must_use]
 pub fn html_escape(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for c in s.chars() {
@@ -83,11 +87,13 @@ pub fn html_escape(s: &str) -> String {
 }
 
 /// Make text safe inside a Mermaid `["..."]` label (double quotes become single quotes).
+#[must_use]
 pub fn esc_label(s: &str) -> String {
     s.replace('"', "'")
 }
 
 /// Mermaid-safe identifier.
+#[must_use]
 pub fn mid(s: &str) -> String {
     s.chars()
         .map(|c| {

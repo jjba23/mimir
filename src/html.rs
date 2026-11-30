@@ -4,10 +4,12 @@
 //! `pandoc`); the CSS/JS below are the UI and are kept byte-for-byte identical to the Python implementation.
 
 use std::collections::{BTreeSet, HashMap};
+use std::ffi::OsString;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::OnceLock;
+use std::time::Duration;
 
 use anyhow::{Context, Result};
 use pulldown_cmark::{
@@ -17,6 +19,7 @@ use pulldown_cmark::{
 use rayon::prelude::*;
 use regex::{Captures, Regex};
 
+use crate::media::run_with_timeout;
 use crate::model::{Page, Project, Site};
 use crate::render::{KINDS, kind_label};
 
@@ -130,6 +133,7 @@ pub const MERMAID_URL: &str = "https://cdn.jsdelivr.net/npm/mermaid@11/dist/merm
 const MERMAID_MIN_BYTES: u64 = 100_000;
 
 /// Escape text for HTML (same character set as Python's `html.escape`).
+#[must_use]
 pub fn escape(s: &str) -> String {
     let mut out = String::with_capacity(s.len() + 8);
     for c in s.chars() {
@@ -177,10 +181,7 @@ fn slug(text: &str) -> String {
 
 /// Rewrite `x.md` / `x.md#a` link targets to `.html` (only relative targets without `:` in the path part).
 fn rewrite_md_href(dest: &str) -> Option<String> {
-    let (path, frag) = match dest.find('#') {
-        Some(i) => (&dest[..i], &dest[i..]),
-        None => (dest, ""),
-    };
+    let (path, frag) = dest.find('#').map_or((dest, ""), |i| dest.split_at(i));
     let stem = path.strip_suffix(".md")?;
     if stem.is_empty() || stem.contains(':') || stem.contains('"') {
         return None;
@@ -208,7 +209,7 @@ pub fn markdown_to_html(md: &str) -> String {
                     let n = seen_ids.entry(base.clone()).or_insert(0);
                     let id = if *n == 0 { base } else { format!("{base}-{n}") };
                     *n += 1;
-                    if let Event::Start(Tag::Heading { id: slot, .. }) = &mut events[idx] {
+                    if let Some(Event::Start(Tag::Heading { id: slot, .. })) = events.get_mut(idx) {
                         *slot = Some(CowStr::from(id));
                     }
                 }
@@ -262,12 +263,12 @@ pub fn markdown_to_html(md: &str) -> String {
 
 /// Pandoc drops table header rows whose cells are all empty (`| | |`); do the same.
 fn strip_empty_thead(html: &str) -> String {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    let re = RE.get_or_init(|| {
-        Regex::new(r"<thead><tr>(?:<th[^>]*></th>)+</tr></thead>\n?")
-            .expect("static regex is valid")
-    });
-    re.replace_all(html, "").into_owned()
+    static RE: OnceLock<Option<Regex>> = OnceLock::new();
+    let re = RE.get_or_init(|| Regex::new(r"<thead><tr>(?:<th[^>]*></th>)+</tr></thead>\n?").ok());
+    match re {
+        Some(re) => re.replace_all(html, "").into_owned(),
+        None => html.to_string(),
+    }
 }
 
 /// End of the bare URL starting at the beginning of `s` (GFM extended autolink rules, simplified).
@@ -352,41 +353,52 @@ fn autolink<'a>(events: impl Iterator<Item = Event<'a>>) -> Vec<Event<'a>> {
 }
 
 fn percent_decode(s: &str) -> String {
-    let b = s.as_bytes();
-    let mut out = Vec::with_capacity(b.len());
-    let mut i = 0;
-    while i < b.len() {
-        if b[i] == b'%'
-            && let Some(hex) = s.get(i + 1..i + 3)
+    let mut out = Vec::with_capacity(s.len());
+    let mut rest = s.as_bytes();
+    while let Some((&b, tail)) = rest.split_first() {
+        rest = tail;
+        if b == b'%'
+            && let Some((hex, after)) = tail.split_at_checked(2)
+            && let Ok(hex) = std::str::from_utf8(hex)
             && let Ok(v) = u8::from_str_radix(hex, 16)
         {
             out.push(v);
-            i += 3;
+            rest = after;
         } else {
-            out.push(b[i]);
-            i += 1;
+            out.push(b);
         }
     }
     String::from_utf8_lossy(&out).into_owned()
 }
 
-fn svg_img_regex() -> &'static Regex {
-    static RE: OnceLock<Regex> = OnceLock::new();
+fn svg_img_regex() -> Option<&'static Regex> {
+    static RE: OnceLock<Option<Regex>> = OnceLock::new();
     RE.get_or_init(|| {
         Regex::new(r#"<img src="(?:\.\./)?assets/((?:system-map|[^"/]+-relations))\.svg"[^>]*>"#)
-            .expect("static regex is valid")
+            .ok()
     })
+    .as_ref()
 }
 
 /// Inline relation/system-map SVGs so their nodes are clickable and filterable.
+#[must_use]
 pub fn inline_svgs(html: &str, out: &Path) -> String {
-    svg_img_regex()
-        .replace_all(html, |m: &Captures| {
-            let name = percent_decode(&m[1]);
-            std::fs::read_to_string(out.join("assets").join(format!("{name}.svg")))
-                .unwrap_or_else(|_| m[0].to_string())
-        })
-        .into_owned()
+    let Some(re) = svg_img_regex() else {
+        return html.to_string();
+    };
+    re.replace_all(html, |m: &Captures| {
+        let whole = m.get(0).map_or("", |w| w.as_str());
+        let Some(name) = m.get(1).map(|n| percent_decode(n.as_str())) else {
+            return whole.to_string();
+        };
+        // a decoded name must stay a plain file name inside assets/
+        if name.contains(['/', '\\']) {
+            return whole.to_string();
+        }
+        std::fs::read_to_string(out.join("assets").join(format!("{name}.svg")))
+            .unwrap_or_else(|_| whole.to_string())
+    })
+    .into_owned()
 }
 
 /// Navigation sidebar for pages at directory depth given by `prefix`, with no link marked current.
@@ -440,6 +452,7 @@ fn mark_current(base: &str, prefix: &str, current: &str) -> String {
 
 /// Navigation sidebar: brand, search box, overview links and projects grouped by kind; `current` (e.g.
 /// `projects/foo.html`) gets `class="on"`.
+#[must_use]
 pub fn nav_html(projects: &[Project], prefix: &str, current: &str) -> String {
     mark_current(&nav_base(projects, prefix), prefix, current)
 }
@@ -451,17 +464,19 @@ fn fill(template: &str, vars: &[(&str, &str)]) -> String {
         String::with_capacity(template.len() + vars.iter().map(|(_, v)| v.len()).sum::<usize>());
     let mut rest = template;
     while let Some(open) = rest.find('{') {
-        out.push_str(&rest[..open]);
-        let tail = &rest[open..];
-        if let Some((key, val)) = vars
-            .iter()
-            .find(|(k, _)| tail[1..].starts_with(k) && tail[1 + k.len()..].starts_with('}'))
-        {
+        let (head, tail) = rest.split_at(open);
+        out.push_str(head);
+        let after = tail.strip_prefix('{').unwrap_or(tail);
+        let hit = vars.iter().find_map(|(k, v)| {
+            let r = after.strip_prefix(*k)?.strip_prefix('}')?;
+            Some((*v, r))
+        });
+        if let Some((val, remaining)) = hit {
             out.push_str(val);
-            rest = &tail[key.len() + 2..];
+            rest = remaining;
         } else {
             out.push('{');
-            rest = &tail[1..];
+            rest = after;
         }
     }
     out.push_str(rest);
@@ -469,6 +484,7 @@ fn fill(template: &str, vars: &[(&str, &str)]) -> String {
 }
 
 /// Assemble a full HTML page from the shell template.
+#[must_use]
 pub fn render_page(title: &str, prefix: &str, nav: &str, body: &str, mermaid: &str) -> String {
     fill(
         SHELL,
@@ -499,44 +515,101 @@ fn prefix_of(rel: &str) -> String {
 }
 
 /// Serialize search entries as the `search-index.js` script (real UTF-8, not `\u` escapes).
+#[must_use]
 pub fn search_index_js(entries: &[[String; 4]]) -> String {
     let json = serde_json::to_string(entries).unwrap_or_else(|_| "[]".to_string());
     format!("window.ATLAS_INDEX={json};")
 }
 
-fn cache_path() -> Option<PathBuf> {
-    std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cache/workatlas/mermaid.min.js"))
+/// Environment variable overriding the cache directory for the downloaded Mermaid bundle
+/// (default: `$HOME/.cache/workatlas`).
+pub const ENV_CACHE_DIR: &str = "WORK_ATLAS_CACHE_DIR";
+/// Environment variable that, when set to anything but empty/`0`, skips the Mermaid download (the CDN snippet is
+/// used instead; a bundle already present in the cache is still used).
+pub const ENV_OFFLINE: &str = "WORK_ATLAS_OFFLINE";
+/// Give up on the Mermaid download after this long.
+const CURL_TIMEOUT: Duration = Duration::from_secs(35);
+
+/// Cache file location from the (optional) override directory and `$HOME`.
+fn cache_path_from(dir: Option<OsString>, home: Option<OsString>) -> Option<PathBuf> {
+    let base = match dir.filter(|d| !d.is_empty()) {
+        Some(d) => PathBuf::from(d),
+        None => PathBuf::from(home.filter(|h| !h.is_empty())?).join(".cache/workatlas"),
+    };
+    Some(base.join("mermaid.min.js"))
 }
 
-fn fetch_mermaid(cache: &Path) -> Result<()> {
-    let valid = std::fs::metadata(cache).is_ok_and(|m| m.len() >= MERMAID_MIN_BYTES);
-    if valid {
-        return Ok(());
-    }
+fn cache_path() -> Option<PathBuf> {
+    cache_path_from(std::env::var_os(ENV_CACHE_DIR), std::env::var_os("HOME"))
+}
+
+/// Whether `WORK_ATLAS_OFFLINE` requests offline mode.
+#[must_use]
+pub fn offline() -> bool {
+    std::env::var_os(ENV_OFFLINE).is_some_and(|v| !v.is_empty() && v != "0")
+}
+
+fn is_valid_cache(cache: &Path) -> bool {
+    std::fs::metadata(cache).is_ok_and(|m| m.len() >= MERMAID_MIN_BYTES)
+}
+
+/// Produce `cache` atomically: `fetch` writes a uniquely named temporary file next to it, which is size-checked and
+/// renamed into place; the temporary file is removed on any failure, so no half-written bundle is ever visible.
+fn install_atomic(cache: &Path, fetch: impl FnOnce(&Path) -> Result<()>) -> Result<()> {
     let dir = cache.parent().context("cache path has no parent")?;
     std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
-    let tmp = cache.with_extension("js.part");
-    let status = Command::new("curl")
-        .args(["-fsSL", "--max-time", "30", "-o"])
-        .arg(&tmp)
-        .arg(MERMAID_URL)
-        .status()
-        .context("running curl")?;
-    anyhow::ensure!(status.success(), "curl failed ({status})");
-    let size = std::fs::metadata(&tmp).map(|m| m.len()).unwrap_or(0);
+    let tmp = cache.with_extension(format!("js.{}.part", std::process::id()));
+    let result = (|| {
+        fetch(&tmp)?;
+        let size = std::fs::metadata(&tmp).map_or(0, |m| m.len());
+        anyhow::ensure!(
+            size >= MERMAID_MIN_BYTES,
+            "downloaded file too small ({size} bytes)"
+        );
+        std::fs::rename(&tmp, cache).with_context(|| format!("moving into {}", cache.display()))
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    result
+}
+
+fn download(tmp: &Path) -> Result<()> {
+    let mut cmd = Command::new("curl");
+    cmd.args(["-fsSL", "--max-time", "30", "-o"])
+        .arg(tmp)
+        .arg(MERMAID_URL);
     anyhow::ensure!(
-        size >= MERMAID_MIN_BYTES,
-        "downloaded file too small ({size} bytes)"
+        run_with_timeout(&mut cmd, CURL_TIMEOUT).context("running curl")?,
+        "curl failed or timed out"
     );
-    std::fs::rename(&tmp, cache).with_context(|| format!("moving into {}", cache.display()))?;
     Ok(())
 }
 
-/// Make `assets/mermaid.min.js` available (cached in `~/.cache/workatlas`); `false` if it cannot be obtained.
+fn fetch_mermaid(cache: &Path, offline_mode: bool) -> Result<()> {
+    if is_valid_cache(cache) {
+        return Ok(());
+    }
+    anyhow::ensure!(!offline_mode, "offline mode");
+    install_atomic(cache, download)
+}
+
+/// Make `assets/mermaid.min.js` available (cached in `$WORK_ATLAS_CACHE_DIR`, default `~/.cache/workatlas`);
+/// `false` if it cannot be obtained.
+///
+/// Environment: `WORK_ATLAS_CACHE_DIR` overrides the cache directory; `WORK_ATLAS_OFFLINE=1` skips the download
+/// (falling back to the CDN snippet unless the cache already holds a bundle).
+#[must_use]
 pub fn ensure_mermaid(out: &Path) -> bool {
+    ensure_mermaid_with(out, offline())
+}
+
+/// [`ensure_mermaid`] with the offline decision made by the caller (`--offline`).
+#[must_use]
+pub fn ensure_mermaid_with(out: &Path, offline_mode: bool) -> bool {
     let result = (|| -> Result<()> {
-        let cache = cache_path().context("HOME is not set")?;
-        fetch_mermaid(&cache)?;
+        let cache = cache_path().context("neither WORK_ATLAS_CACHE_DIR nor HOME is set")?;
+        fetch_mermaid(&cache, offline_mode)?;
         let dest = out.join("assets/mermaid.min.js");
         std::fs::copy(&cache, &dest).with_context(|| format!("copying to {}", dest.display()))?;
         Ok(())
@@ -584,9 +657,23 @@ fn write_page(
 /// # Errors
 /// Fails when the output directory cannot be written.
 pub fn write_site(out: &Path, site: &Site, projects: &[Project], jobs: usize) -> Result<()> {
+    write_site_opts(out, site, projects, jobs, offline())
+}
+
+/// [`write_site`] with the offline decision made by the caller (`--offline`): no network access when `true`.
+///
+/// # Errors
+/// Fails when the output directory cannot be written.
+pub fn write_site_opts(
+    out: &Path,
+    site: &Site,
+    projects: &[Project],
+    jobs: usize,
+    offline_mode: bool,
+) -> Result<()> {
     std::fs::create_dir_all(out.join("assets"))
         .with_context(|| format!("creating {}", out.join("assets").display()))?;
-    let local = ensure_mermaid(out);
+    let local = ensure_mermaid_with(out, offline_mode);
     write_site_with(out, site, projects, jobs, local)
 }
 
@@ -909,6 +996,76 @@ mod tests {
             escape("<a href=\"x\">'&'</a>"),
             "&lt;a href=&quot;x&quot;&gt;&#x27;&amp;&#x27;&lt;/a&gt;"
         );
+    }
+
+    #[test]
+    fn cache_path_resolution() {
+        let p = |d: Option<&str>, h: Option<&str>| {
+            cache_path_from(d.map(Into::into), h.map(Into::into))
+        };
+        assert_eq!(
+            p(Some("/c"), Some("/h")),
+            Some(PathBuf::from("/c/mermaid.min.js"))
+        );
+        assert_eq!(
+            p(None, Some("/h")),
+            Some(PathBuf::from("/h/.cache/workatlas/mermaid.min.js"))
+        );
+        assert_eq!(p(Some(""), Some("/h")), p(None, Some("/h")));
+        assert_eq!(p(None, None), None);
+        assert_eq!(p(None, Some("")), None);
+    }
+
+    #[test]
+    fn install_atomic_success_and_failure() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = dir.path().join("sub/mermaid.min.js");
+        let big = vec![b'x'; 200_000];
+        install_atomic(&cache, |t| Ok(std::fs::write(t, &big)?)).unwrap();
+        assert_eq!(std::fs::metadata(&cache).unwrap().len(), 200_000);
+        assert_eq!(
+            std::fs::read_dir(cache.parent().unwrap()).unwrap().count(),
+            1
+        );
+
+        // too small: error, no cache file, no leftover temp file
+        let cache2 = dir.path().join("other/mermaid.min.js");
+        assert!(install_atomic(&cache2, |t| Ok(std::fs::write(t, b"tiny")?)).is_err());
+        assert!(!cache2.exists());
+        assert_eq!(
+            std::fs::read_dir(cache2.parent().unwrap()).unwrap().count(),
+            0
+        );
+
+        // failing fetch after a partial write
+        assert!(
+            install_atomic(&cache2, |t| {
+                std::fs::write(t, &big)?;
+                anyhow::bail!("boom")
+            })
+            .is_err()
+        );
+        assert!(!cache2.exists());
+        assert_eq!(
+            std::fs::read_dir(cache2.parent().unwrap()).unwrap().count(),
+            0
+        );
+    }
+
+    #[test]
+    fn inline_svg_rejects_encoded_slash() {
+        let dir = tempfile::tempdir().unwrap();
+        let h = "<img src=\"assets/..%2Fx-relations.svg\" />";
+        assert_eq!(inline_svgs(h, dir.path()), h);
+    }
+
+    #[test]
+    fn write_site_unwritable_output_is_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("f");
+        std::fs::write(&file, "x").unwrap();
+        let site = Site::default();
+        assert!(write_site_with(&file.join("out"), &site, &[], 1, false).is_err());
     }
 
     #[test]

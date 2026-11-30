@@ -69,10 +69,11 @@ static JAVA_IMPLEMENTS: LazyLock<fancy_regex::Regex> =
     LazyLock::new(|| java_super_re("implements"));
 
 /// Regex for a Java `extends`/`implements` clause (needs lookahead to stop at the next clause).
+#[allow(clippy::expect_used)] // only called for the two constant keywords above
 fn java_super_re(keyword: &str) -> fancy_regex::Regex {
     let pattern =
         format!(r"(?s){keyword}\s+([\w<>.,\s?]+?)(?=\s+(?:implements|extends|permits)\b|\s*\{{|$)");
-    fancy_regex::Regex::new(&pattern).unwrap_or_else(|e| panic!("invalid regex {pattern:?}: {e}"))
+    fancy_regex::Regex::new(&pattern).expect("invalid regex")
 }
 
 /// Capitalised identifiers of `text`, in order.
@@ -132,24 +133,28 @@ fn supers(header: &str, kotlin: bool) -> Vec<String> {
 
 /// The at most `n` characters of `text` before byte offset `end` (a char boundary).
 fn tail_chars(text: &str, end: usize, n: usize) -> &str {
-    let head = &text[..end];
+    let head = text.get(..end).unwrap_or(text);
     match head.char_indices().rev().nth(n.saturating_sub(1)) {
-        Some((i, _)) => &head[i..],
+        Some((i, _)) => head.get(i..).unwrap_or(head),
         None => head,
     }
 }
 
 /// The at most `n` characters of `text` from byte offset `start` (a char boundary).
 fn head_chars(text: &str, start: usize, n: usize) -> &str {
-    let tail = &text[start..];
-    tail.char_indices().nth(n).map_or(tail, |(i, _)| &tail[..i])
+    let tail = text.get(start..).unwrap_or("");
+    tail.char_indices()
+        .nth(n)
+        .map_or(tail, |(i, _)| tail.get(..i).unwrap_or(tail))
 }
 
 /// Up to six annotation names found on the last six lines before a declaration starting at `start`.
 fn annotations_above(text: &str, start: usize) -> Vec<String> {
     let window = tail_chars(text, start, 400);
     let lines: Vec<&str> = window.lines().collect();
-    let last = &lines[lines.len().saturating_sub(6)..];
+    let last = lines
+        .get(lines.len().saturating_sub(6)..)
+        .unwrap_or_default();
     let found: BTreeSet<String> = last
         .iter()
         .flat_map(|l| ANNOTATION.captures_iter(l).map(|c| c[1].to_string()))
@@ -194,7 +199,7 @@ fn collect_methods(text: &str, kotlin: bool, spans: &mut [ClassScan]) {
             continue;
         }
         let owner = spans.partition_point(|s| s.pos < whole.start());
-        let Some(span) = owner.checked_sub(1).map(|i| &mut spans[i]) else {
+        let Some(span) = owner.checked_sub(1).and_then(|i| spans.get_mut(i)) else {
             continue;
         };
         if span.methods.len() < MAX_METHODS {
@@ -278,7 +283,9 @@ pub fn jvm_details(root: &Path, files: &[PathBuf], classes: &mut [ClassInfo]) ->
         consumed.extend(scan.consumed);
         produced.extend(scan.produced);
         for span in scan.classes {
-            let class = &mut classes[span.target];
+            let Some(class) = classes.get_mut(span.target) else {
+                continue;
+            };
             class.supers = span.supers;
             class.annotations = span.annotations;
             class.methods = span.methods;
@@ -355,6 +362,7 @@ fn ends_any(name: &str, suffixes: &[&str]) -> bool {
 /// Design patterns and idioms inferred from names, kinds, macros and hooks.
 ///
 /// Patterns are ordered by example count (descending); ties keep first-seen order.
+#[must_use]
 pub fn design_patterns(classes: &[ClassInfo], symbols: &[Symbol], hooks: usize) -> Vec<Pattern> {
     let mut found: Vec<(String, Vec<String>)> = Vec::new();
     let mut push = |label: &str, example: &str| match found.iter_mut().find(|(l, _)| l == label) {
@@ -362,7 +370,7 @@ pub fn design_patterns(classes: &[ClassInfo], symbols: &[Symbol], hooks: usize) 
         None => found.push((label.to_string(), vec![example.to_string()])),
     };
     for c in classes {
-        for (label, rule) in PATTERN_RULES.iter() {
+        for (label, rule) in &PATTERN_RULES {
             if rule(&c.name, c) {
                 push(label, &c.name);
             }
@@ -405,75 +413,133 @@ pub fn design_patterns(classes: &[ClassInfo], symbols: &[Symbol], hooks: usize) 
 
 // ====================================================================== architecture
 
+/// Marker for a node not yet visited.
+const UNSET_IDX: usize = usize::MAX;
+
 /// Strongly connected components with more than one node (self-loops alone do not count).
 ///
 /// Iterative Tarjan, so arbitrarily deep graphs are safe. Components are emitted in discovery order over the sorted
 /// node names; each component is sorted.
+#[must_use]
 pub fn tarjan(graph: &BTreeMap<String, BTreeSet<String>>) -> Vec<Vec<String>> {
-    const UNSET: usize = usize::MAX;
+    const UNSET: usize = UNSET_IDX;
     let names: BTreeSet<&str> = graph
         .iter()
         .flat_map(|(k, vs)| std::iter::once(k.as_str()).chain(vs.iter().map(String::as_str)))
         .collect();
     let names: Vec<&str> = names.into_iter().collect();
     let id: HashMap<&str, usize> = names.iter().enumerate().map(|(i, n)| (*n, i)).collect();
-    let mut adj: Vec<Vec<usize>> = vec![Vec::new(); names.len()];
-    for (k, vs) in graph {
-        adj[id[k.as_str()]] = vs.iter().map(|v| id[v.as_str()]).collect();
+    let adj: Vec<Vec<usize>> = names
+        .iter()
+        .map(|n| {
+            graph
+                .get(*n)
+                .map(|vs| {
+                    vs.iter()
+                        .filter_map(|v| id.get(v.as_str()).copied())
+                        .collect()
+                })
+                .unwrap_or_default()
+        })
+        .collect();
+    let mut t = Tarjan {
+        names: &names,
+        adj: &adj,
+        index: vec![UNSET; names.len()],
+        low: vec![UNSET; names.len()],
+        on_stack: vec![false; names.len()],
+        stack: Vec::new(),
+        counter: 0,
+        out: Vec::new(),
+    };
+    for root in 0..names.len() {
+        if t.index.get(root) == Some(&UNSET) {
+            t.run(root);
+        }
+    }
+    t.out
+}
+
+/// Working state of the iterative Tarjan algorithm.
+struct Tarjan<'a> {
+    names: &'a [&'a str],
+    adj: &'a [Vec<usize>],
+    index: Vec<usize>,
+    low: Vec<usize>,
+    on_stack: Vec<bool>,
+    stack: Vec<usize>,
+    counter: usize,
+    out: Vec<Vec<String>>,
+}
+
+impl Tarjan<'_> {
+    /// Set the discovery index of `v` and push it on the component stack.
+    fn discover(&mut self, v: usize) {
+        if let (Some(i), Some(l), Some(o)) = (
+            self.index.get_mut(v),
+            self.low.get_mut(v),
+            self.on_stack.get_mut(v),
+        ) {
+            *i = self.counter;
+            *l = self.counter;
+            *o = true;
+        }
+        self.counter += 1;
+        self.stack.push(v);
     }
 
-    let n = names.len();
-    let (mut index, mut low) = (vec![UNSET; n], vec![UNSET; n]);
-    let mut on_stack = vec![false; n];
-    let (mut stack, mut calls): (Vec<usize>, Vec<(usize, usize)>) = (Vec::new(), Vec::new());
-    let (mut counter, mut out) = (0usize, Vec::new());
-    for root in 0..n {
-        if index[root] != UNSET {
-            continue;
+    /// Pop the finished component rooted at `v`; keep it when it has more than one node.
+    fn emit(&mut self, v: usize) {
+        let mut comp = Vec::new();
+        while let Some(w) = self.stack.pop() {
+            if let Some(o) = self.on_stack.get_mut(w) {
+                *o = false;
+            }
+            if let Some(n) = self.names.get(w) {
+                comp.push((*n).to_string());
+            }
+            if w == v {
+                break;
+            }
         }
-        index[root] = counter;
-        low[root] = counter;
-        counter += 1;
-        stack.push(root);
-        on_stack[root] = true;
-        calls.push((root, 0));
+        if comp.len() > 1 {
+            comp.sort();
+            self.out.push(comp);
+        }
+    }
+
+    /// Explore everything reachable from `root` without recursion.
+    fn run(&mut self, root: usize) {
+        let mut calls: Vec<(usize, usize)> = vec![(root, 0)];
+        self.discover(root);
         while let Some(frame) = calls.last_mut() {
             let v = frame.0;
-            if let Some(&w) = adj[v].get(frame.1) {
+            let next = self.adj.get(v).and_then(|a| a.get(frame.1)).copied();
+            if let Some(w) = next {
                 frame.1 += 1;
-                if index[w] == UNSET {
-                    index[w] = counter;
-                    low[w] = counter;
-                    counter += 1;
-                    stack.push(w);
-                    on_stack[w] = true;
+                if self.index.get(w) == Some(&UNSET_IDX) {
+                    self.discover(w);
                     calls.push((w, 0));
-                } else if on_stack[w] {
-                    low[v] = low[v].min(index[w]);
+                } else if self.on_stack.get(w) == Some(&true) {
+                    let iw = self.index.get(w).copied().unwrap_or(UNSET_IDX);
+                    if let Some(l) = self.low.get_mut(v) {
+                        *l = (*l).min(iw);
+                    }
                 }
                 continue;
             }
             calls.pop();
-            if low[v] == index[v] {
-                let mut comp = Vec::new();
-                while let Some(w) = stack.pop() {
-                    on_stack[w] = false;
-                    comp.push(names[w].to_string());
-                    if w == v {
-                        break;
-                    }
-                }
-                if comp.len() > 1 {
-                    comp.sort();
-                    out.push(comp);
-                }
+            let (lv, iv) = (self.low.get(v).copied(), self.index.get(v).copied());
+            if lv == iv {
+                self.emit(v);
             }
-            if let Some(&(parent, _)) = calls.last() {
-                low[parent] = low[parent].min(low[v]);
+            if let (Some(&(parent, _)), Some(lv)) = (calls.last(), lv)
+                && let Some(l) = self.low.get_mut(parent)
+            {
+                *l = (*l).min(lv);
             }
         }
     }
-    out
 }
 
 /// Component (first package segment below `root_pkg`) of a package, `(root)` for the root itself.
@@ -493,6 +559,7 @@ fn round2(x: f64) -> f64 {
 /// Component dependency graph with fan-in/fan-out/instability metrics and cycles.
 ///
 /// Edges: top 150 by weight (ties by name); metrics: top 60 by `-(fan_in + fan_out)` then name; cycles: first 10.
+#[must_use]
 pub fn component_graph(
     root_pkg: &str,
     imports_by_file: &[(String, String, Vec<String>)],
@@ -755,7 +822,7 @@ fn context_pairs(projects: &[Project]) -> Vec<ContextPair> {
     for ps in owners.values() {
         let ps: Vec<&str> = ps.iter().copied().collect();
         for (i, a) in ps.iter().enumerate() {
-            for b in &ps[i + 1..] {
+            for b in ps.iter().skip(i + 1) {
                 *counts.entry((a, b)).or_insert(0) += 1;
             }
         }
@@ -849,6 +916,7 @@ fn concept_edges(projects: &[Project]) -> Vec<(String, String, String)> {
 
 /// Cross-project insights: shared dependencies and drift, systems matrix, patterns, styles, context map, tf-idf
 /// vocabulary, merged acronyms/definitions and the concept graph.
+#[must_use]
 pub fn insights(projects: &[Project]) -> Insights {
     let mut ins = Insights {
         shared_deps: shared_dependencies(projects),
@@ -920,6 +988,16 @@ pub fn insights(projects: &[Project]) -> Insights {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn tarjan_handles_self_loops_and_edges_to_unknown_nodes() {
+        let mut g: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        g.entry("a".into())
+            .or_default()
+            .extend(["b".to_string(), "a".to_string()]);
+        g.entry("b".into()).or_default().insert("a".to_string());
+        g.entry("c".into()).or_default().insert("z".to_string());
+        assert_eq!(tarjan(&g), vec![vec!["a".to_string(), "b".to_string()]]);
+    }
     use super::*;
     use crate::model::{Acronym, DefinedTerm, Dependency, Endpoint, External, Module};
     use std::fs;
@@ -1055,7 +1133,10 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["findAll"]
         );
-        assert!(classes[2].methods.is_empty());
+        assert_eq!(
+            classes[2].methods,
+            [] as [(std::string::String, std::string::String); 0]
+        );
     }
 
     #[test]
@@ -1063,7 +1144,10 @@ mod tests {
         let dir = tempfile::tempdir().expect("tmp");
         let mut text = String::from("package p\nfun topLevel() {}\nclass A {\n");
         for i in 0..25 {
-            text.push_str(&format!("    fun m{i}() {{}}\n"));
+            {
+                use std::fmt::Write as _;
+                let _ = writeln!(text, "    fun m{i}() {{}}");
+            }
         }
         text.push_str("}\nclass B {\n    fun only() {}\n}\n");
         let f = write(dir.path(), "src/main/A.kt", &text);
@@ -1175,8 +1259,14 @@ mod tests {
         let mut comps = tarjan(&g);
         comps.sort();
         assert_eq!(comps, vec![sv(&["a", "b", "c"]), sv(&["x", "y"])]);
-        assert!(tarjan(&BTreeMap::new()).is_empty());
-        assert!(tarjan(&graph(&[("a", "a")])).is_empty());
+        assert_eq!(
+            tarjan(&BTreeMap::new()),
+            [] as [std::vec::Vec<std::string::String>; 0]
+        );
+        assert_eq!(
+            tarjan(&graph(&[("a", "a")])),
+            [] as [std::vec::Vec<std::string::String>; 0]
+        );
     }
 
     #[test]
@@ -1188,7 +1278,7 @@ mod tests {
         for (a, b) in &edges {
             g.entry(a.clone()).or_default().insert(b.clone());
         }
-        assert!(tarjan(&g).is_empty());
+        assert_eq!(tarjan(&g), [] as [std::vec::Vec<std::string::String>; 0]);
         g.entry("n10000".into())
             .or_default()
             .insert("n00000".into());
@@ -1371,7 +1461,10 @@ mod tests {
         );
         f.classes = vec![class("Plain", "class")];
         assert_eq!(f.styles(&[])[0].0, "Library / unstructured code base");
-        assert!(Fixture::new("app").styles(&[]).is_empty());
+        assert_eq!(
+            Fixture::new("app").styles(&[]),
+            [] as [(std::string::String, std::string::String); 0]
+        );
     }
 
     #[test]
@@ -1497,7 +1590,7 @@ mod tests {
         assert_eq!(ins.externals["Kafka"], sv(&["a", "b"]));
         assert_eq!(ins.patterns["Factory"]["a"], 3);
         assert_eq!(ins.styles["a"], sv(&["CQRS"]));
-        assert!(ins.styles["b"].is_empty());
+        assert_eq!(ins.styles["b"], [] as [std::string::String; 0]);
         let api = &ins.acronyms["API"];
         assert_eq!(api.expansions["Application Programming Interface"], 2);
         assert_eq!(api.best(), "Application Programming Interface");
@@ -1572,6 +1665,13 @@ mod tests {
                 ("Order".to_string(), "Line".to_string(), "has".to_string()),
             ]
         );
-        assert!(insights(&[]).concept_edges.is_empty());
+        assert_eq!(
+            insights(&[]).concept_edges,
+            [] as [(
+                std::string::String,
+                std::string::String,
+                std::string::String
+            ); 0]
+        );
     }
 }

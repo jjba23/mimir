@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.4.0
+
+### Safety
+- No production code path can panic on hostile input: all indexing/slicing replaced with checked access, UTF-8 boundary-safe string handling (fixes a real panic in `kdoc_before` on non-boundary offsets), `unwrap`/`expect`/`panic`/`indexing_slicing` lints enforced for non-test code.
+- New fuzz-style robustness tests feed 10,000 random syntax mixes plus degenerate inputs (50k nested parens, multibyte text) into every extractor.
+- Child processes (Chrome, ffmpeg, curl) run with timeouts; the Mermaid cache is written atomically; SVG inlining rejects path traversal; a missing `HOME` gives a clear error.
+
+### Performance
+- Per-file work inside a project (read, decode, line count, class/endpoint extraction) now runs in parallel on the shared rayon pool, with deterministic in-order folding; each file is opened once. Independent whole-text analyses run concurrently. End-to-end time is unchanged on a warm cache (~1.3 s for 37 projects, I/O-bound), but a single huge project no longer serialises on one thread.
+
+### Changed
+- `analyze_project` split into small documented helpers; clippy `pedantic` enabled and clean with `-D warnings`.
+- New `--offline` flag / `WORK_ATLAS_OFFLINE=1` skips the Mermaid download (falls back to the CDN); `WORK_ATLAS_CACHE_DIR` overrides the cache directory. Integration tests are hermetic.
+
 ## 0.3.0
 
 ### Changed

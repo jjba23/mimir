@@ -43,6 +43,7 @@ work-atlas -j 4                             # limit parallel workers
 work-atlas --source ~/Work ~/Hacking        # several roots in one atlas
 work-atlas --source ~/Hacking --out ~/Documents/work-atlas-hacking
 work-atlas --only ah-mdm-sourcing-ctms-request-handler --no-video
+work-atlas --offline                        # never download Mermaid (CDN fallback); same as WORK_ATLAS_OFFLINE=1
 work-atlas --dump-json analysis.json        # also dump the raw analysis for debugging
 open ~/Documents/work-atlas/index.html
 ```
@@ -54,6 +55,8 @@ A partial run (`--only`, or a different `--source`) rewrites the whole output fo
 ## Performance
 
 Projects are analyzed in parallel (`-j N`, default = CPU count; `-j 1` is serial and gives identical output); every text file is read once and shared by all extractors; project references are found with one Aho-Corasick pass per file; Markdown is converted in-process (pulldown-cmark) and pages are written in parallel; videos render up to 4 at a time. A full `--no-video` run over ~40 projects takes about 1.5 s (the Python implementation took ~4 s); the run prints per-phase timings. A project that fails to analyze is reported and skipped instead of aborting the run.
+
+Environment: `WORK_ATLAS_CACHE_DIR` overrides the cache directory (default `~/.cache/workatlas`, holds `mermaid.min.js`); `WORK_ATLAS_OFFLINE=1` is the same as `--offline`.
 
 ## Limits
 

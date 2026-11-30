@@ -21,24 +21,32 @@ const CONCEPT_CAP: usize = 200;
 /// Mermaid sources of one project, computed once and shared by the page and the `diagrams/*.mmd` files.
 #[derive(Debug, Clone, Default)]
 pub struct Diagrams {
+    /// Request/data flow chart.
     pub flow: String,
+    /// Package dependency chart.
     pub packages: String,
+    /// Class diagram of the key classes.
     pub classes: String,
+    /// Component dependency chart.
     pub components: String,
+    /// Type hierarchy diagram.
     pub inheritance: String,
 }
 
 /// A project together with the derived data its page needs.
 #[derive(Debug, Clone)]
 pub struct Ctx<'a> {
+    /// The analysed project.
     pub project: &'a Project,
     /// Domain concepts, best first (a prefix of at most [`CONCEPT_CAP`] entries).
     pub concepts: Vec<&'a ClassInfo>,
+    /// Mermaid sources of the project.
     pub diagrams: Diagrams,
 }
 
 impl<'a> Ctx<'a> {
     /// Compute concepts and diagrams with the real generators.
+    #[must_use]
     pub fn compute(project: &'a Project) -> Self {
         Ctx {
             project,
@@ -54,14 +62,16 @@ impl<'a> Ctx<'a> {
     }
 
     /// The first `n` concepts (`concepts(p, n)` in the reference).
+    #[must_use]
     pub fn top(&self, n: usize) -> &[&'a ClassInfo] {
-        &self.concepts[..n.min(self.concepts.len())]
+        self.concepts.get(..n).unwrap_or(&self.concepts)
     }
 }
 
 // ------------------------------------------------------------------ helpers
 
 /// Wrap a non-empty diagram body in a fenced block (empty string for an empty body).
+#[must_use]
 pub fn fence(kind: &str, body: &str) -> String {
     if body.is_empty() {
         String::new()
@@ -170,7 +180,9 @@ fn tally<'a>(items: impl IntoIterator<Item = &'a str>) -> Vec<(&'a str, usize)> 
             counts.push((it, 0));
             counts.len() - 1
         });
-        counts[i].1 += 1;
+        if let Some(c) = counts.get_mut(i) {
+            c.1 += 1;
+        }
     }
     counts.sort_by_key(|(_, c)| std::cmp::Reverse(*c));
     counts
@@ -188,6 +200,7 @@ fn public_symbols(p: &Project) -> Vec<&crate::model::Symbol> {
 // ------------------------------------------------------------------ project page
 
 /// One-paragraph plain-language summary of a project.
+#[must_use]
 pub fn explain(c: &Ctx) -> String {
     let p = c.project;
     let kind = match p.kind.as_str() {
@@ -521,6 +534,7 @@ fn relations_section(p: &Project, edges: &[Edge]) -> Vec<String> {
 }
 
 /// The full markdown page of one project.
+#[must_use]
 pub fn project_md(c: &Ctx, edges: &[Edge]) -> String {
     let p = c.project;
     let desc = Some(description(p))
@@ -897,6 +911,7 @@ fn docs_sections(p: &Project) -> Vec<String> {
 }
 
 /// All "deep" analysis sections of a project page, in page order.
+#[must_use]
 pub fn deep_sections(c: &Ctx) -> Vec<String> {
     let p = c.project;
     let mut out = architecture_section(c);
@@ -1023,6 +1038,7 @@ fn top_terms(terms: &Terms, limit: usize) -> Vec<(&String, &crate::model::TermSt
 }
 
 /// Domain explanation page.
+#[must_use]
 pub fn domain_md(ctxs: &[Ctx], terms: &Terms) -> String {
     let top = top_terms(terms, 40);
     let mut out = vec![
@@ -1098,6 +1114,7 @@ pub fn domain_md(ctxs: &[Ctx], terms: &Terms) -> String {
 }
 
 /// Concept graph (`has` solid, `isa` dotted) limited to the most connected nodes; empty without edges.
+#[must_use]
 pub fn concept_graph_mermaid(ins: &Insights, limit: usize) -> String {
     let edges = &ins.concept_edges;
     if edges.is_empty() {
@@ -1112,7 +1129,9 @@ pub fn concept_graph_mermaid(ins: &Insights, limit: usize) -> String {
                 deg.push((n, 0));
                 deg.len() - 1
             });
-            deg[i].1 += 1;
+            if let Some(d) = deg.get_mut(i) {
+                d.1 += 1;
+            }
         }
     }
     deg.sort_by_key(|(_, d)| std::cmp::Reverse(*d));
@@ -1133,6 +1152,7 @@ pub fn concept_graph_mermaid(ins: &Insights, limit: usize) -> String {
 }
 
 /// Extra domain sections: concept map and distinctive vocabulary.
+#[must_use]
 pub fn domain_extra_md(ins: &Insights) -> String {
     let mut out: Vec<String> = Vec::new();
     let cg = concept_graph_mermaid(ins, 45);
@@ -1155,6 +1175,7 @@ pub fn domain_extra_md(ins: &Insights) -> String {
 }
 
 /// Glossary of domain concepts plus the technical term index.
+#[must_use]
 pub fn glossary_md(ctxs: &[Ctx], terms: &Terms) -> String {
     // name -> occurrences (project name, concept), keeping first-seen order for stable sorting
     let mut index: HashMap<&str, usize> = HashMap::new();
@@ -1165,7 +1186,9 @@ pub fn glossary_md(ctxs: &[Ctx], terms: &Terms) -> String {
                 entries.push((k.name.as_str(), Vec::new()));
                 entries.len() - 1
             });
-            entries[i].1.push((c.project.name.as_str(), k));
+            if let Some((_, v)) = entries.get_mut(i) {
+                v.push((c.project.name.as_str(), k));
+            }
         }
     }
     let upper_initial = |s: &str| {
@@ -1193,11 +1216,13 @@ pub fn glossary_md(ctxs: &[Ctx], terms: &Terms) -> String {
             out.push(format!("\n## {letter}\n"));
             cur = letter;
         }
-        let best = occ
+        let Some(&(_, best)) = occ
             .iter()
             .find(|(_, k)| !k.doc.is_empty())
-            .unwrap_or(&occ[0])
-            .1;
+            .or_else(|| occ.first())
+        else {
+            continue;
+        };
         let doc = if best.doc.is_empty() {
             "_no description in code_"
         } else {
@@ -1231,6 +1256,7 @@ pub fn glossary_md(ctxs: &[Ctx], terms: &Terms) -> String {
 }
 
 /// Acronyms and defined terms aggregated over all projects.
+#[must_use]
 pub fn glossary_extra_md(ins: &Insights) -> String {
     let mut out: Vec<String> = Vec::new();
     if !ins.acronyms.is_empty() {
@@ -1267,6 +1293,7 @@ pub fn glossary_extra_md(ins: &Insights) -> String {
 }
 
 /// Cross-project architecture page.
+#[must_use]
 pub fn architecture_md(projects: &[Project], ins: &Insights) -> String {
     let mut out = vec![
         "# Architecture & dependencies\n".to_string(),
@@ -1792,7 +1819,7 @@ mod tests {
     #[test]
     fn overview_blocks_render() {
         let mut p = proj("demo");
-        assert!(overview_blocks(&p).is_empty());
+        assert_eq!(overview_blocks(&p), [] as [std::string::String; 0]);
         p.notable_deps = vec!["Spring".into(), "Kafka".into()];
         p.meta.uses = vec!["lib".into()];
         p.meta.vision = Some("Big".into());
@@ -1805,7 +1832,7 @@ mod tests {
     #[test]
     fn modules_sorted_by_name() {
         let mut p = proj("demo");
-        assert!(modules_section(&p).is_empty());
+        assert_eq!(modules_section(&p), [] as [std::string::String; 0]);
         p.modules = vec![
             Module {
                 name: "b".into(),
@@ -1831,7 +1858,7 @@ mod tests {
     #[test]
     fn public_api_sorts_documented_first_and_escapes_pipes() {
         let mut p = proj("demo");
-        assert!(public_api_section(&p).is_empty());
+        assert_eq!(public_api_section(&p), [] as [std::string::String; 0]);
         let sym = |name: &str, doc: &str, path: &str, command: bool| Symbol {
             name: name.into(),
             kind: "fn".into(),
@@ -1861,7 +1888,7 @@ mod tests {
     #[test]
     fn notes_sections_tests_releases_org_todos() {
         let mut p = proj("demo");
-        assert!(notes_sections(&p).is_empty());
+        assert_eq!(notes_sections(&p), [] as [std::string::String; 0]);
         p.tests = 3;
         p.test_files = vec!["t1.el".into()];
         p.meta.releases = vec!["v1".into(), "v2".into()];
@@ -1925,13 +1952,16 @@ mod tests {
         assert!(s.contains("## Package structure\n\n```mermaid\nflowchart TB"));
         assert!(s.contains("## Domain model\n\n```mermaid\nclassDiagram"));
         assert!(s.contains("| `Order` | data class | - | `id` |"));
-        assert!(domain_sections(&ctx(&proj("x"))).is_empty());
+        assert_eq!(
+            domain_sections(&ctx(&proj("x"))),
+            [] as [std::string::String; 0]
+        );
     }
 
     #[test]
     fn interface_sections_render_and_limit_endpoints() {
         let mut p = proj("demo");
-        assert!(interface_sections(&p).is_empty());
+        assert_eq!(interface_sections(&p), [] as [std::string::String; 0]);
         p.endpoints = (0..70)
             .map(|i| Endpoint {
                 method: "GET".into(),
@@ -1951,7 +1981,7 @@ mod tests {
     #[test]
     fn relations_in_and_out() {
         let p = proj("a");
-        assert!(relations_section(&p, &[]).is_empty());
+        assert_eq!(relations_section(&p, &[]), [] as [std::string::String; 0]);
         let edges = vec![
             Edge {
                 from: "a".into(),
@@ -1975,7 +2005,10 @@ mod tests {
     #[test]
     fn architecture_section_with_and_without_data() {
         let mut p = proj("demo");
-        assert!(architecture_section(&ctx(&p)).is_empty());
+        assert_eq!(
+            architecture_section(&ctx(&p)),
+            [] as [std::string::String; 0]
+        );
         p.architecture.styles = vec![ArchStyle {
             style: "Layered".into(),
             why: "has services".into(),
@@ -2022,7 +2055,7 @@ mod tests {
     #[test]
     fn operations_sorted_by_method_count() {
         let mut p = proj("demo");
-        assert!(operations_section(&p).is_empty());
+        assert_eq!(operations_section(&p), [] as [std::string::String; 0]);
         let mk = |n: &str, layer: &str, m: usize| ClassInfo {
             name: n.into(),
             layer: layer.into(),
@@ -2054,7 +2087,7 @@ mod tests {
     #[test]
     fn dependencies_ordering_and_summary() {
         let mut p = proj("demo");
-        assert!(dependencies_section(&p).is_empty());
+        assert_eq!(dependencies_section(&p), [] as [std::string::String; 0]);
         let d = |n: &str, scope: &str, ver: &str| Dependency {
             name: n.into(),
             version: ver.into(),
@@ -2078,7 +2111,7 @@ mod tests {
     #[test]
     fn externals_section_parts() {
         let mut p = proj("demo");
-        assert!(externals_section(&p).is_empty());
+        assert_eq!(externals_section(&p), [] as [std::string::String; 0]);
         p.externals = vec![External {
             system: "Kafka".into(),
             evidence: "a|b".into(),
@@ -2096,7 +2129,7 @@ mod tests {
     #[test]
     fn config_section_limits_to_50() {
         let mut p = proj("demo");
-        assert!(config_section(&p).is_empty());
+        assert_eq!(config_section(&p), [] as [std::string::String; 0]);
         p.config = (0..60)
             .map(|i| ConfigKey {
                 key: format!("K{i}"),
@@ -2112,7 +2145,7 @@ mod tests {
     #[test]
     fn runtime_section_all_parts() {
         let mut p = proj("demo");
-        assert!(runtime_section(&p).is_empty());
+        assert_eq!(runtime_section(&p), [] as [std::string::String; 0]);
         p.runtime.workflows = vec![Workflow {
             name: "CI".into(),
             triggers: vec!["push".into()],
@@ -2145,7 +2178,7 @@ mod tests {
     #[test]
     fn docs_sections_decisions_and_vocabulary() {
         let mut p = proj("demo");
-        assert!(docs_sections(&p).is_empty());
+        assert_eq!(docs_sections(&p), [] as [std::string::String; 0]);
         p.decisions = vec![Decision {
             file: "adr/1.md".into(),
             title: "Use X".into(),
@@ -2229,7 +2262,10 @@ mod tests {
         TermStat {
             score,
             projects: projects.iter().map(|(n, c)| (n.to_string(), *c)).collect(),
-            classes: classes.iter().map(|s| s.to_string()).collect(),
+            classes: classes
+                .iter()
+                .map(std::string::ToString::to_string)
+                .collect(),
         }
     }
 
@@ -2490,6 +2526,9 @@ mod tests {
 
     #[test]
     fn search_index_empty() {
-        assert!(search_index(&[], &Terms::new()).is_empty());
+        assert_eq!(
+            search_index(&[], &Terms::new()),
+            [] as [[std::string::String; 4]; 0]
+        );
     }
 }

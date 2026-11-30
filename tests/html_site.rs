@@ -1,7 +1,17 @@
 //! Integration tests for the HTML half: markdown → page shell → files on disk (no analysis stage needed).
 
-use work_atlas::html::{markdown_to_html, nav_html, write_site};
+use work_atlas::html::{markdown_to_html, nav_html, write_site_opts};
 use work_atlas::model::{Page, Project, Site};
+
+/// Hermetic `write_site`: offline mode (no download; same effect as `WORK_ATLAS_OFFLINE=1`).
+fn write_site(
+    out: &std::path::Path,
+    site: &Site,
+    projects: &[Project],
+    jobs: usize,
+) -> anyhow::Result<()> {
+    write_site_opts(out, site, projects, jobs, true)
+}
 
 fn project(name: &str, kind: &str) -> Project {
     Project {

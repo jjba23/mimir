@@ -1,14 +1,17 @@
 //! End-to-end tests over small fixture projects. These need the complete pipeline (analysis, rendering, insights).
+//! All runs pass `--offline` so they never touch the network or the user's cache.
 
 use std::ffi::OsString;
 use std::path::Path;
 
+#[allow(clippy::unwrap_used, reason = "test helper")]
 fn write(root: &Path, rel: &str, content: &str) {
     let p = root.join(rel);
     std::fs::create_dir_all(p.parent().unwrap()).unwrap();
     std::fs::write(p, content).unwrap();
 }
 
+#[allow(clippy::unwrap_used, reason = "test helper")]
 fn fixture() -> tempfile::TempDir {
     let t = tempfile::tempdir().unwrap();
     let src = t.path().join("src");
@@ -36,9 +39,11 @@ fn fixture() -> tempfile::TempDir {
     t
 }
 
+#[allow(clippy::unwrap_used, reason = "test helper")]
 fn run(args: &[&str]) -> u8 {
     work_atlas::cli::run(
         std::iter::once("work-atlas")
+            .chain(std::iter::once("--offline"))
             .chain(args.iter().copied())
             .map(OsString::from),
     )

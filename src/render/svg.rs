@@ -31,6 +31,7 @@ fn thousands(n: usize) -> String {
 }
 
 /// Stacked language-share bar as an SVG document.
+#[must_use]
 pub fn svg_language_bar(p: &Project) -> String {
     let langs: Vec<&(String, usize)> = p.languages.iter().filter(|(_, v)| *v > 0).take(8).collect();
     let total: usize = langs.iter().map(|(_, v)| *v).sum::<usize>().max(1);
@@ -39,7 +40,7 @@ pub fn svg_language_bar(p: &Project) -> String {
     let mut bars = String::new();
     let mut legend = String::new();
     for (i, (k, v)) in langs.iter().map(|l| (&l.0, l.1)).enumerate() {
-        let col = PALETTE[i % 10];
+        let col = PALETTE.get(i % 10).copied().unwrap_or("#888");
         let seg = w * v as f64 / total as f64;
         let _ = write!(
             bars,
@@ -58,11 +59,12 @@ pub fn svg_language_bar(p: &Project) -> String {
     }
     let h = 64 + langs.len().div_ceil(4) * 22;
     format!(
-        r##"<svg xmlns="http://www.w3.org/2000/svg" width="760" height="{h}" font-family="{FONT}"><clipPath id="c"><rect y="10" width="760" height="22" rx="6"/></clipPath><g clip-path="url(#c)">{bars}</g>{legend}</svg>"##
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="760" height="{h}" font-family="{FONT}"><clipPath id="c"><rect y="10" width="760" height="22" rx="6"/></clipPath><g clip-path="url(#c)">{bars}</g>{legend}</svg>"#
     )
 }
 
 /// Circular system map as an SVG document (nodes carry `data-*` attributes used by the HTML filters).
+#[must_use]
 pub fn svg_system(projects: &[Project], edges: &[Edge]) -> String {
     const W: f64 = 1200.0;
     const H: f64 = 1000.0;
@@ -83,12 +85,13 @@ pub fn svg_system(projects: &[Project], edges: &[Edge]) -> String {
             cy + r * a.sin(),
             a,
         );
-        match index.get(p.name.as_str()) {
-            Some(&j) => nodes[j] = node,
-            None => {
-                index.insert(p.name.as_str(), nodes.len());
-                nodes.push(node);
+        if let Some(&j) = index.get(p.name.as_str()) {
+            if let Some(slot) = nodes.get_mut(j) {
+                *slot = node;
             }
+        } else {
+            index.insert(p.name.as_str(), nodes.len());
+            nodes.push(node);
         }
     }
 
@@ -107,8 +110,11 @@ pub fn svg_system(projects: &[Project], edges: &[Edge]) -> String {
         let (Some(&i), Some(&j)) = (index.get(e.from.as_str()), index.get(e.to.as_str())) else {
             continue;
         };
-        let (x1, y1) = (nodes[i].2, nodes[i].3);
-        let (x2, y2) = (nodes[j].2, nodes[j].3);
+        let (Some(a), Some(b)) = (nodes.get(i), nodes.get(j)) else {
+            continue;
+        };
+        let (x1, y1) = (a.2, a.3);
+        let (x2, y2) = (b.2, b.3);
         let (dx, dy) = (x2 - x1, y2 - y1);
         let d = match dx.hypot(dy) {
             0.0 => 1.0,
@@ -162,6 +168,7 @@ pub fn svg_system(projects: &[Project], edges: &[Edge]) -> String {
 
 /// Neighbourhood graph of one project (referenced-by left, references right); empty string when it has no relations.
 /// `kinds` maps project name → kind for node colours.
+#[must_use]
 pub fn svg_ego(p: &Project, edges: &[Edge], kinds: &BTreeMap<String, String>) -> String {
     const LIMIT: usize = 12;
     const W: usize = 900;
@@ -206,7 +213,7 @@ pub fn svg_ego(p: &Project, edges: &[Edge], kinds: &BTreeMap<String, String>) ->
             let marker = if left {
                 ""
             } else {
-                r##" marker-end="url(#arr-ego)""##
+                r#" marker-end="url(#arr-ego)""#
             };
             let _ = writeln!(
                 out,
@@ -278,7 +285,7 @@ mod tests {
         assert_eq!(thousands(0), "0");
         assert_eq!(thousands(999), "999");
         assert_eq!(thousands(1000), "1,000");
-        assert_eq!(thousands(1234567), "1,234,567");
+        assert_eq!(thousands(1_234_567), "1,234,567");
     }
 
     #[test]
@@ -347,7 +354,7 @@ mod tests {
         assert!(s.contains(r#"data-from="a" data-to="b" data-w="4""#));
         // maxw counts skipped edges too (9): 0.25 + 0.6*4/9
         assert!(s.contains(r#"stroke-opacity="0.52""#));
-        assert!(s.contains(r##"marker-end="url(#a)""##));
+        assert!(s.contains(r#"marker-end="url(#a)""#));
         assert!(s.contains(r#"<marker id="a""#));
     }
 
@@ -393,7 +400,7 @@ mod tests {
         assert!(s.contains(r#"<rect x="350" y="22.0""#));
         assert!(s.contains(r#"y="47.0""#));
         assert!(s.contains("b ×3"));
-        assert!(s.contains(r##"marker-end="url(#arr-ego)""##));
+        assert!(s.contains(r#"marker-end="url(#arr-ego)""#));
         assert_eq!(s.matches("marker-end").count(), 1);
     }
 

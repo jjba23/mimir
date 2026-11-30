@@ -3,20 +3,28 @@
 //! [`analyze_project`] walks the tree once, reading every interesting file a single time, and then runs the deeper
 //! extractors from [`crate::deep`] and [`crate::lisp`]. Everything specific to this module is split into small pure
 //! helpers that work on already-read data so they can be unit-tested in isolation.
+//!
+//! Suffix checks such as `rel.ends_with(".MD")` deliberately stay case-sensitive: they mirror the exact
+//! `str.endswith` semantics of the Python original (which lists `.md` and `.MD` explicitly), so the lint that
+//! suggests `eq_ignore_ascii_case` would change the generated output.
+#![allow(clippy::case_sensitive_file_extension_comparisons)]
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
 use aho_corasick::{AhoCorasick, MatchKind};
+use rayon::prelude::*;
 use regex::Regex;
 
 use crate::deep;
 use crate::lisp;
 use crate::model::{
-    ArchInput, Architecture, ClassInfo, Dependency, Edge, Endpoint, JvmDetails, LispFile, Meta,
-    Module, OrgNote, Project, Symbol, TermStat, Terms, Todo,
+    ArchInput, Architecture, ClassInfo, ConfigKey, Decision, Dependency, Edge, Endpoint, External,
+    Glossary, JvmDetails, LispFile, Meta, Module, OrgNote, Project, Runtime, Symbol, TermStat,
+    Terms, Todo,
 };
 use crate::textutil::{self, CLASS_RE, MAX_FILE, first, kdoc_before, line_of, prefix, re, squash};
 
@@ -253,8 +261,8 @@ struct Counter {
 
 impl Counter {
     fn add(&mut self, key: &str, n: usize) {
-        if let Some(&i) = self.index.get(key) {
-            self.items[i].1 += n;
+        if let Some(item) = self.index.get(key).and_then(|&i| self.items.get_mut(i)) {
+            item.1 += n;
         } else {
             self.index.insert(key.to_string(), self.items.len());
             self.items.push((key.to_string(), n));
@@ -276,7 +284,7 @@ impl Counter {
 /// Python's `Path.suffix`: the part of the file name from the last dot (never for a leading dot).
 fn suffix(name: &str) -> &str {
     match name.rfind('.') {
-        Some(i) if i > 0 && i + 1 < name.len() => &name[i..],
+        Some(i) if i > 0 && i + 1 < name.len() => name.get(i..).unwrap_or(""),
         _ => "",
     }
 }
@@ -294,19 +302,16 @@ fn counts_loc(lang: &str, sfx: &str) -> bool {
 /// Number of lines in `bytes` with universal-newline semantics (`\n`, `\r\n` and lone `\r` end a line).
 fn count_lines(bytes: &[u8]) -> usize {
     let mut lines = 0;
-    let mut i = 0;
-    while i < bytes.len() {
-        match bytes[i] {
+    let mut iter = bytes.iter().peekable();
+    while let Some(&b) = iter.next() {
+        match b {
             b'\n' => lines += 1,
             b'\r' => {
                 lines += 1;
-                if bytes.get(i + 1) == Some(&b'\n') {
-                    i += 1;
-                }
+                iter.next_if_eq(&&b'\n');
             }
             _ => {}
         }
-        i += 1;
     }
     if bytes.last().is_some_and(|&b| b != b'\n' && b != b'\r') {
         lines += 1;
@@ -316,7 +321,10 @@ fn count_lines(bytes: &[u8]) -> usize {
 
 /// The first `n` characters of `s` as a slice.
 fn char_prefix(s: &str, n: usize) -> &str {
-    s.char_indices().nth(n).map_or(s, |(i, _)| &s[..i])
+    s.char_indices()
+        .nth(n)
+        .and_then(|(i, _)| s.get(..i))
+        .unwrap_or(s)
 }
 
 fn is_word_char(c: char) -> bool {
@@ -332,49 +340,41 @@ fn insert_tag(tags: &mut BTreeSet<String>, tag: &str) {
 // ---------------------------------------------------------------------------------------------------------------------
 
 /// Lower-cased camelCase / digit tokens of an identifier (single characters are dropped).
+#[must_use]
 pub fn split_camel(name: &str) -> Vec<String> {
     let name = name.replace("GraphQL", "Graphql");
     let chars: Vec<char> = name.chars().collect();
+    // End of the run of characters satisfying `pred` that starts at `from`.
+    let run_end = |from: usize, pred: fn(&char) -> bool| {
+        from + chars.iter().skip(from).take_while(|c| pred(c)).count()
+    };
     let mut out = Vec::new();
     let mut i = 0;
-    while i < chars.len() {
-        let c = chars[i];
+    while let Some(&c) = chars.get(i) {
         let end = if c.is_ascii_uppercase() {
-            let mut run = i;
-            while run < chars.len() && chars[run].is_ascii_uppercase() {
-                run += 1;
-            }
-            if run < chars.len() && chars[run].is_ascii_lowercase() {
+            let run = run_end(i, char::is_ascii_uppercase);
+            if chars.get(run).is_some_and(char::is_ascii_lowercase) {
                 if run - i >= 2 {
                     // `[A-Z]+(?![a-z])` backtracks one letter, which then starts a `[A-Z][a-z]+` word.
                     run - 1
                 } else {
-                    let mut e = run;
-                    while e < chars.len() && chars[e].is_ascii_lowercase() {
-                        e += 1;
-                    }
-                    e
+                    run_end(run, char::is_ascii_lowercase)
                 }
             } else {
                 run
             }
         } else if c.is_ascii_lowercase() {
-            let mut e = i;
-            while e < chars.len() && chars[e].is_ascii_lowercase() {
-                e += 1;
-            }
-            e
+            run_end(i, char::is_ascii_lowercase)
         } else if c.is_ascii_digit() {
-            let mut e = i;
-            while e < chars.len() && chars[e].is_ascii_digit() {
-                e += 1;
-            }
-            e
+            run_end(i, char::is_ascii_digit)
         } else {
             i + 1
         };
-        if end > i + 1 && (c.is_ascii_alphanumeric()) {
-            out.push(chars[i..end].iter().collect::<String>().to_lowercase());
+        if end > i + 1
+            && c.is_ascii_alphanumeric()
+            && let Some(word) = chars.get(i..end)
+        {
+            out.push(word.iter().collect::<String>().to_lowercase());
         }
         i = end;
     }
@@ -388,11 +388,14 @@ static CTOR_FIELD: LazyLock<Regex> =
 
 /// Primary-constructor `val`/`var` properties of the class whose declaration ends at byte `end` (at most 14).
 pub fn ctor_fields(text: &str, end: usize) -> Vec<(String, String)> {
-    let Some(rel) = text[end..].find('(') else {
+    let Some(rest) = text.get(end..) else {
+        return Vec::new();
+    };
+    let Some(rel) = rest.find('(') else {
         return Vec::new();
     };
     let open = end + rel;
-    if !CTOR_PREFIX.is_match(&text[end..open]) {
+    if !rest.get(..rel).is_some_and(|p| CTOR_PREFIX.is_match(p)) {
         return Vec::new();
     }
     let mut depth = 0usize;
@@ -401,7 +404,7 @@ pub fn ctor_fields(text: &str, end: usize) -> Vec<(String, String)> {
         match b {
             b'(' => depth += 1,
             b')' => {
-                depth -= 1;
+                depth = depth.saturating_sub(1);
                 if depth == 0 {
                     close = i;
                     break;
@@ -410,8 +413,11 @@ pub fn ctor_fields(text: &str, end: usize) -> Vec<(String, String)> {
             _ => {}
         }
     }
+    let Some(args) = text.get(open + 1..close) else {
+        return Vec::new();
+    };
     CTOR_FIELD
-        .captures_iter(&text[open + 1..close])
+        .captures_iter(args)
         .take(14)
         .map(|m| (m[1].to_string(), m[2].trim().to_string()))
         .collect()
@@ -423,14 +429,21 @@ static ENUM_VALUE: LazyLock<Regex> = LazyLock::new(|| re(r"\b([A-Z][A-Z0-9_]{2,}
 
 /// Constants of the enum whose declaration ends at byte `end` (at most 25).
 pub fn enum_values(text: &str, end: usize) -> Vec<String> {
-    let Some(rel) = text[end..].find('{') else {
+    let Some(rest) = text.get(end..) else {
         return Vec::new();
     };
-    if rel > 120 && text[end..end + rel].chars().take(121).count() > 120 {
+    let Some(rel) = rest.find('{') else {
+        return Vec::new();
+    };
+    let (head, body) = rest.split_at_checked(rel).unwrap_or(("", ""));
+    if rel > 120 && head.chars().take(121).count() > 120 {
         return Vec::new();
     }
-    let chunk = char_prefix(&text[end + rel + 1..], 1500);
-    let chunk = ENUM_CUT.find(chunk).map_or(chunk, |m| &chunk[..m.start()]);
+    let chunk = char_prefix(body.get(1..).unwrap_or(""), 1500);
+    let chunk = ENUM_CUT
+        .find(chunk)
+        .and_then(|m| chunk.get(..m.start()))
+        .unwrap_or(chunk);
     let cleaned = ENUM_COMMENT.replace_all(chunk, "");
     ENUM_VALUE
         .captures_iter(&cleaned)
@@ -440,6 +453,7 @@ pub fn enum_values(text: &str, end: usize) -> Vec<String> {
 }
 
 /// Architectural layer of a class from its name suffix, falling back to its path.
+#[must_use]
 pub fn layer_of(name: &str, path: &str) -> String {
     if let Some((layer, _)) = LAYER_SUFFIX
         .iter()
@@ -462,6 +476,7 @@ pub fn layer_of(name: &str, path: &str) -> String {
 }
 
 /// Project kind (`app`, `infra`, `docs`, `test`, `tooling`, `other`) from its name, tags and language file counts.
+#[must_use]
 pub fn detect_kind(
     name: &str,
     tags: &BTreeSet<String>,
@@ -523,7 +538,7 @@ fn package_dir(rel: &str) -> Option<&str> {
         .map(|m| m.as_str())
 }
 
-/// Type declarations of a main-source file as [`ClassInfo`] (with KDoc, enum values and data-class fields).
+/// Type declarations of a main-source file as [`ClassInfo`] (with `KDoc`, enum values and data-class fields).
 fn extract_classes(rel: &str, text: &str, out: &mut Vec<ClassInfo>) {
     let entity_path =
         rel.contains("/entity/") || rel.contains("/model/") || rel.contains("/domain/");
@@ -608,7 +623,7 @@ fn is_yaml(rel: &str) -> bool {
     rel.ends_with(".yml") || rel.ends_with(".yaml")
 }
 
-/// Endpoints and title of an OpenAPI 3 document (`None` when the text is not one).
+/// Endpoints and title of an `OpenAPI` 3 document (`None` when the text is not one).
 fn openapi_endpoints(rel: &str, text: &str) -> Option<(Vec<Endpoint>, Option<String>)> {
     if !is_yaml(rel) || !OPENAPI_HEAD.is_match(char_prefix(text, 400)) {
         return None;
@@ -963,8 +978,10 @@ fn root_package(pkg_dirs: &Counter) -> (String, Counter) {
     loop {
         let mut kids = Counter::default();
         for (ps, n) in &parts {
-            if has_prefix(ps, &common) && ps.len() > common.len() {
-                kids.add(ps[common.len()], *n);
+            if has_prefix(ps, &common)
+                && let Some(kid) = ps.get(common.len())
+            {
+                kids.add(kid, *n);
             }
         }
         match kids.items.as_slice() {
@@ -976,7 +993,10 @@ fn root_package(pkg_dirs: &Counter) -> (String, Counter) {
         if has_prefix(ps, &common) {
             sub.add(ps.get(common.len()).copied().unwrap_or("(root)"), *n);
         } else {
-            sub.add(&format!("(other) {}", ps[0]), *n);
+            sub.add(
+                &format!("(other) {}", ps.first().copied().unwrap_or("")),
+                *n,
+            );
         }
     }
     (common.join("."), sub)
@@ -1053,75 +1073,182 @@ fn is_text_file(base: &str, sfx: &str) -> bool {
     TEXT_EXT.contains(&sfx) || base == "Dockerfile"
 }
 
-impl Scan {
-    /// Process one file: language stats, tags, text capture and (for Kotlin/Java) source extraction.
-    fn add_file(&mut self, root: &Path, path: &Path) {
-        let rel = path
-            .strip_prefix(root)
-            .unwrap_or(path)
-            .to_string_lossy()
-            .into_owned();
-        let base = path
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        let sfx = suffix(&base);
-        let lang = language_of(sfx);
-        if let Some(l) = lang {
-            *self.lang_files.entry(l.to_string()).or_insert(0) += 1;
-        }
-        tag_file(&base, sfx, &rel, &mut self.tags, &mut self.manifests);
+/// Number of files processed in parallel before their results are folded (bounds peak memory).
+const SCAN_CHUNK: usize = 256;
 
-        let wants_loc = lang.is_some_and(|l| counts_loc(l, sfx));
-        let wants_text = is_text_file(&base, sfx) && self.texts.len() < MAX_TEXT_FILES;
-        let wants_src = matches!(sfx, ".kt" | ".java");
-        let is_catalog = base == "catalog-info.yaml";
-        let size = fs::metadata(path).map(|m| m.len()).unwrap_or(u64::MAX);
-        let loc_ok = wants_loc && size < MAX_LOC_FILE;
-        let text_ok = (wants_text || wants_src || is_catalog) && size <= MAX_FILE;
-        if !(loc_ok || text_ok) {
-            if is_catalog {
-                self.meta.catalog = Some(String::new());
-            }
-            return;
-        }
-        let Ok(bytes) = fs::read(path) else { return };
-        if let (true, Some(l)) = (loc_ok, lang) {
-            self.lang_loc.add(l, count_lines(&bytes));
-        }
-        let text = if text_ok {
-            bytes_to_string(bytes)
-        } else {
-            String::new()
+/// Facts extracted from one Kotlin/Java source file (pure, so it can be computed in parallel).
+#[derive(Debug, Default)]
+struct SourceFacts {
+    pkg: Option<String>,
+    classes: Vec<ClassInfo>,
+    endpoints: Vec<Endpoint>,
+    topics: BTreeSet<String>,
+    collections: BTreeSet<String>,
+}
+
+impl SourceFacts {
+    fn extract(rel: &str, text: &str) -> Self {
+        let mut facts = Self {
+            pkg: package_dir(rel).map(str::to_string),
+            ..Self::default()
         };
-        if is_catalog {
-            self.meta.catalog = Some(text.clone());
-        }
-        if text.is_empty() {
-            return;
-        }
-        if wants_src {
-            self.add_source(&rel, &text);
-        }
-        if wants_text {
-            self.texts.push((rel, text));
-        }
-    }
-
-    fn add_source(&mut self, rel: &str, text: &str) {
-        if let Some(pkg) = package_dir(rel) {
-            self.pkg_dirs.add(pkg, 1);
-        }
         if !is_test_path(rel) {
-            extract_classes(rel, text, &mut self.classes);
+            extract_classes(rel, text, &mut facts.classes);
         }
         jvm_signals(
             rel,
             text,
-            &mut self.endpoints,
-            &mut self.topics,
-            &mut self.collections,
+            &mut facts.endpoints,
+            &mut facts.topics,
+            &mut facts.collections,
         );
+        facts
+    }
+}
+
+/// Per-file result of the parallel phase; folded into [`Scan`] in file order.
+#[derive(Debug, Default)]
+struct FileFacts {
+    rel: String,
+    base: String,
+    /// Language and line count when the file was line-counted.
+    loc: Option<(&'static str, usize)>,
+    /// Decoded text, kept only when the file belongs to the text set (subject to the cap, applied when folding).
+    text: Option<String>,
+    /// `Some` for `catalog-info.yaml` (empty when it was too large to read).
+    catalog: Option<String>,
+    source: Option<SourceFacts>,
+}
+
+/// Read `path` with one `open` + `fstat`, returning its bytes when its size satisfies `accept`.
+///
+/// `Err(size)` carries the size (or `u64::MAX` when unknown) of a file that was rejected or could not be opened.
+fn read_if(path: &Path, accept: impl Fn(u64) -> bool) -> Result<Option<Vec<u8>>, u64> {
+    let Some((file, size)) = fs::File::open(path)
+        .ok()
+        .and_then(|f| f.metadata().ok().map(|m| (f, m.len())))
+    else {
+        return Err(u64::MAX);
+    };
+    if !accept(size) {
+        return Err(size);
+    }
+    let mut bytes = Vec::with_capacity(usize::try_from(size).unwrap_or(0));
+    Ok(file.take(size).read_to_end(&mut bytes).ok().map(|_| bytes))
+}
+
+/// Read and analyze one file. `text_room` says whether the text set still had room when the chunk started.
+fn scan_file(root: &Path, path: &Path, text_room: bool) -> FileFacts {
+    let rel = path
+        .strip_prefix(root)
+        .unwrap_or(path)
+        .to_string_lossy()
+        .into_owned();
+    let base = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let sfx = suffix(&base);
+    let lang = language_of(sfx);
+    let wants_loc = lang.is_some_and(|l| counts_loc(l, sfx));
+    let wants_text = is_text_file(&base, sfx) && text_room;
+    let wants_src = matches!(sfx, ".kt" | ".java");
+    let is_catalog = base == "catalog-info.yaml";
+    let mut facts = FileFacts::default();
+    if wants_loc || wants_text || wants_src || is_catalog {
+        let accept = |size: u64| {
+            (wants_loc && size < MAX_LOC_FILE)
+                || ((wants_text || wants_src || is_catalog) && size <= MAX_FILE)
+        };
+        match read_if(path, accept) {
+            Err(_) => facts.catalog = is_catalog.then(String::new),
+            Ok(None) => {}
+            Ok(Some(bytes)) => fill_facts(
+                &mut facts,
+                bytes,
+                &rel,
+                lang.filter(|_| wants_loc),
+                (wants_text, wants_src, is_catalog),
+            ),
+        }
+    }
+    facts.rel = rel;
+    facts.base = base;
+    facts
+}
+
+/// Decode the bytes of a successfully read file into `facts` (`flags` = wants text / source / is catalog).
+fn fill_facts(
+    facts: &mut FileFacts,
+    bytes: Vec<u8>,
+    rel: &str,
+    loc_lang: Option<&'static str>,
+    (wants_text, wants_src, is_catalog): (bool, bool, bool),
+) {
+    let size = bytes.len() as u64;
+    if let Some(l) = loc_lang.filter(|_| size < MAX_LOC_FILE) {
+        facts.loc = Some((l, count_lines(&bytes)));
+    }
+    if !(wants_text || wants_src || is_catalog) || size > MAX_FILE {
+        return;
+    }
+    let text = bytes_to_string(bytes);
+    if is_catalog {
+        facts.catalog = Some(text.clone());
+    }
+    if text.is_empty() {
+        return;
+    }
+    if wants_src {
+        facts.source = Some(SourceFacts::extract(rel, &text));
+    }
+    if wants_text {
+        facts.text = Some(text);
+    }
+}
+
+impl Scan {
+    /// Scan all `files`: the per-file work runs in parallel in chunks, results are folded in file order.
+    fn run(root: &Path, files: &[PathBuf]) -> Self {
+        let mut scan = Self::default();
+        for chunk in files.chunks(SCAN_CHUNK) {
+            let room = scan.texts.len() < MAX_TEXT_FILES;
+            let facts: Vec<FileFacts> =
+                chunk.par_iter().map(|p| scan_file(root, p, room)).collect();
+            for f in facts {
+                scan.fold(f);
+            }
+        }
+        scan
+    }
+
+    /// Merge the facts of one file: language stats, tags, text capture and source extraction.
+    fn fold(&mut self, f: FileFacts) {
+        let sfx = suffix(&f.base);
+        if let Some(l) = language_of(sfx) {
+            *self.lang_files.entry(l.to_string()).or_insert(0) += 1;
+        }
+        tag_file(&f.base, sfx, &f.rel, &mut self.tags, &mut self.manifests);
+        if let Some((lang, lines)) = f.loc {
+            self.lang_loc.add(lang, lines);
+        }
+        if f.catalog.is_some() {
+            self.meta.catalog = f.catalog;
+        }
+        if let Some(src) = f.source {
+            if let Some(pkg) = src.pkg {
+                self.pkg_dirs.add(&pkg, 1);
+            }
+            self.classes.extend(src.classes);
+            self.endpoints.extend(src.endpoints);
+            self.topics.extend(src.topics);
+            self.collections.extend(src.collections);
+        }
+        if let Some(text) = f.text
+            && self.texts.len() < MAX_TEXT_FILES
+        {
+            self.texts.push((f.rel, text));
+        }
     }
 }
 
@@ -1189,17 +1316,128 @@ fn unique_dependencies(deps: Vec<Dependency>) -> Vec<Dependency> {
         .collect()
 }
 
+/// Run the Scheme / Emacs Lisp extractors over the text files; records are appended to `classes`.
+fn collect_lisp(texts: &[(String, String)], classes: &mut Vec<ClassInfo>) -> LispAgg {
+    let mut agg = LispAgg::default();
+    for (rel, t) in texts {
+        let res = if rel.ends_with(".scm") {
+            lisp::scheme_file(rel, t)
+        } else if rel.ends_with(".el") {
+            lisp::elisp_file(rel, t)
+        } else {
+            continue;
+        };
+        agg.absorb(rel, res, classes);
+    }
+    agg
+}
+
+/// `OpenAPI` endpoints/titles and configured Kafka topics found in the text files.
+fn collect_api_and_topics(
+    texts: &[(String, String)],
+    endpoints: &mut Vec<Endpoint>,
+    topics: &mut BTreeSet<String>,
+    meta: &mut Meta,
+) {
+    for (rel, t) in texts {
+        if let Some((eps, title)) = openapi_endpoints(rel, t) {
+            endpoints.extend(eps);
+            meta.api_titles.extend(title);
+        }
+        config_topics(rel, t, topics);
+    }
+}
+
+/// Class count per architectural layer.
+fn count_layers(classes: &[ClassInfo]) -> BTreeMap<String, usize> {
+    let mut layer_counts = BTreeMap::new();
+    for c in classes {
+        textutil::bump(&mut layer_counts, &c.layer, 1);
+    }
+    layer_counts
+}
+
+/// Unique dependencies declared in the dependency manifests among the text files.
+fn collect_dependencies(texts: &[(String, String)]) -> Vec<Dependency> {
+    let deps: Vec<Dependency> = texts
+        .iter()
+        .filter(|(rel, _)| is_dependency_manifest(rel))
+        .flat_map(|(rel, t)| deep::parse_deps(rel, t))
+        .collect();
+    unique_dependencies(deps)
+}
+
+/// External systems evidenced by dependency names and configuration texts.
+fn external_systems_of(texts: &[(String, String)], dependencies: &[Dependency]) -> Vec<External> {
+    let cfg_texts: Vec<(String, String)> = texts
+        .iter()
+        .filter(|(r, _)| is_config_text(r))
+        .cloned()
+        .collect();
+    let dep_names: Vec<String> = dependencies.iter().map(|d| d.name.clone()).collect();
+    deep::external_systems(&dep_names, &cfg_texts)
+}
+
+/// Lower-cased directory names: all package path segments plus the visible top-level directories.
+fn all_dir_names(pkg_dirs: &Counter, dirs: &[String]) -> BTreeSet<String> {
+    pkg_dirs
+        .items
+        .iter()
+        .flat_map(|(k, _)| k.split('/').map(str::to_lowercase))
+        .chain(dirs.iter().map(|d| d.to_lowercase()))
+        .collect()
+}
+
+/// Results of the independent whole-text analyses, computed concurrently.
+struct TextAnalyses {
+    hosts: Vec<(String, usize)>,
+    config: Vec<ConfigKey>,
+    runtime: Runtime,
+    decisions: Vec<Decision>,
+    keywords: BTreeMap<String, usize>,
+    glossary: Glossary,
+}
+
+impl TextAnalyses {
+    fn run(texts: &[(String, String)]) -> Self {
+        let ((hosts, config), ((runtime, decisions), (keywords, glossary))) = rayon::join(
+            || {
+                rayon::join(
+                    || deep::outbound_hosts(texts, 15),
+                    || deep::env_and_config(texts),
+                )
+            },
+            || {
+                rayon::join(
+                    || rayon::join(|| deep::runtime_info(texts), || deep::decisions(texts)),
+                    || {
+                        rayon::join(
+                            || deep::keyword_counts(texts, 80),
+                            || deep::glossary_terms(texts),
+                        )
+                    },
+                )
+            },
+        );
+        Self {
+            hosts,
+            config,
+            runtime,
+            decisions,
+            keywords,
+            glossary,
+        }
+    }
+}
+
 /// Analyze one project directory (sorted, deterministic output). `Project::texts` is filled for the linker.
+#[must_use]
 pub fn analyze_project(path: &Path) -> Project {
     let name = path
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
     let files: Vec<PathBuf> = textutil::walk(path);
-    let mut scan = Scan::default();
-    for p in &files {
-        scan.add_file(path, p);
-    }
     let Scan {
         lang_loc,
         lang_files,
@@ -1212,25 +1450,13 @@ pub fn analyze_project(path: &Path) -> Project {
         manifests,
         mut meta,
         pkg_dirs,
-    } = scan;
+    } = Scan::run(path, &files);
 
-    // ---- docs / manifests ----
     extract_doc_meta(&texts, &name, &mut meta);
     let deps = extract_build_meta(&texts, &mut meta);
     let notable = notable_deps(&deps);
 
-    // ---- Lisp family, Org notes, TODOs ----
-    let mut lisp_agg = LispAgg::default();
-    for (rel, t) in &texts {
-        let res = if rel.ends_with(".scm") {
-            lisp::scheme_file(rel, t)
-        } else if rel.ends_with(".el") {
-            lisp::elisp_file(rel, t)
-        } else {
-            continue;
-        };
-        lisp_agg.absorb(rel, res, &mut classes);
-    }
+    let lisp_agg = collect_lisp(&texts, &mut classes);
     let module_edges = lisp_agg.module_edges();
     let uses = lisp_agg.uses();
     if !uses.is_empty() {
@@ -1239,29 +1465,19 @@ pub fn analyze_project(path: &Path) -> Project {
     if tags.contains("guile") || tags.contains("emacs") {
         meta.documented_pct = documented_pct(&lisp_agg.symbols);
     }
-    let notes = org_notes(&texts);
-    let org_open = notes.iter().map(|n| n.open).sum();
+    let mut org_notes = org_notes(&texts);
+    let org_note_count = org_notes.len();
+    let org_open = org_notes.iter().map(|n| n.open).sum();
+    org_notes.truncate(60);
     let mut todos = Vec::new();
     for (rel, t) in &texts {
         collect_todos(rel, t, &mut todos);
     }
+    collect_api_and_topics(&texts, &mut endpoints, &mut topics, &mut meta);
 
-    // ---- OpenAPI documents and configured topics ----
-    for (rel, t) in &texts {
-        if let Some((eps, title)) = openapi_endpoints(rel, t) {
-            endpoints.extend(eps);
-            meta.api_titles.extend(title);
-        }
-        config_topics(rel, t, &mut topics);
-    }
-
-    // ---- layers ----
     let (root_pkg, sub) = root_package(&pkg_dirs);
-    let mut layer_counts = BTreeMap::new();
-    for c in &classes {
-        textutil::bump(&mut layer_counts, &c.layer, 1);
-    }
-    let endpoints = dedup_endpoints(std::mem::take(&mut endpoints));
+    let layer_counts = count_layers(&classes);
+    let endpoints = dedup_endpoints(endpoints);
     let dirs = visible_dirs(path);
     let has_lang_tag = ["kotlin", "java", "node", "python"]
         .iter()
@@ -1270,35 +1486,16 @@ pub fn analyze_project(path: &Path) -> Project {
         insert_tag(&mut tags, "helm-only");
     }
 
-    // ---- deep analysis ----
     let jd: JvmDetails = if tags.contains("kotlin") || tags.contains("java") {
         deep::jvm_details(path, &files, &mut classes)
     } else {
         JvmDetails::default()
     };
-    let mut dependencies = Vec::new();
-    for (rel, t) in &texts {
-        if is_dependency_manifest(rel) {
-            dependencies.extend(deep::parse_deps(rel, t));
-        }
-    }
-    let mut dependencies = unique_dependencies(dependencies);
-    let cfg_texts: Vec<(String, String)> = texts
-        .iter()
-        .filter(|(r, _)| is_config_text(r))
-        .cloned()
-        .collect();
-    let dep_names: Vec<String> = dependencies.iter().map(|d| d.name.clone()).collect();
-    let externals = deep::external_systems(&dep_names, &cfg_texts);
-    drop(cfg_texts);
+    let mut dependencies = collect_dependencies(&texts);
+    let externals = external_systems_of(&texts, &dependencies);
     dependencies.truncate(400);
 
-    let all_dirs: BTreeSet<String> = pkg_dirs
-        .items
-        .iter()
-        .flat_map(|(k, _)| k.split('/').map(str::to_lowercase))
-        .chain(dirs.iter().map(|d| d.to_lowercase()))
-        .collect();
+    let all_dirs = all_dir_names(&pkg_dirs, &dirs);
     let kind = detect_kind(&name, &tags, &lang_files);
     let tag_list: Vec<String> = tags.into_iter().collect();
     let topic_list: Vec<String> = topics.into_iter().collect();
@@ -1318,14 +1515,11 @@ pub fn analyze_project(path: &Path) -> Project {
     );
     let components = deep::component_graph(&root_pkg, &jd.imports, &module_edges);
     let patterns = deep::design_patterns(&classes, &lisp_agg.symbols, lisp_agg.hooks);
-    let glossary = deep::glossary_terms(&texts);
+    let analyses = TextAnalyses::run(&texts);
     let mut symbols = lisp_agg.symbols;
     symbols.truncate(800);
     let mut test_files = lisp_agg.test_files;
     test_files.truncate(30);
-    let mut org_notes = notes;
-    let org_note_count = org_notes.len();
-    org_notes.truncate(60);
 
     Project {
         name,
@@ -1356,19 +1550,19 @@ pub fn analyze_project(path: &Path) -> Project {
         todos,
         dependencies,
         externals,
-        hosts: deep::outbound_hosts(&texts, 15),
-        config: deep::env_and_config(&texts),
+        hosts: analyses.hosts,
+        config: analyses.config,
         architecture: Architecture {
             styles,
             components,
             stereotypes: jd.stereotypes,
         },
         patterns,
-        runtime: deep::runtime_info(&texts),
-        decisions: deep::decisions(&texts),
-        acronyms: glossary.acronyms,
-        defined_terms: glossary.defined,
-        keywords: deep::keyword_counts(&texts, 80),
+        runtime: analyses.runtime,
+        decisions: analyses.decisions,
+        acronyms: analyses.glossary.acronyms,
+        defined_terms: analyses.glossary.defined,
+        keywords: analyses.keywords,
         topics_produced: jd.produced,
         topics_consumed: jd.consumed,
         texts,
@@ -1389,14 +1583,11 @@ fn word_matches(ac: &AhoCorasick, text: &str) -> Vec<usize> {
     let mut cands: Vec<(usize, usize, usize)> = ac
         .find_overlapping_iter(text)
         .filter(|m| {
-            text[..m.start()]
-                .chars()
-                .next_back()
-                .is_none_or(|c| !is_word_char(c))
-                && text[m.end()..]
-                    .chars()
-                    .next()
-                    .is_none_or(|c| !is_word_char(c))
+            text.get(..m.start())
+                .is_none_or(|s| s.chars().next_back().is_none_or(|c| !is_word_char(c)))
+                && text
+                    .get(m.end()..)
+                    .is_none_or(|s| s.chars().next().is_none_or(|c| !is_word_char(c)))
         })
         .map(|m| (m.start(), m.end(), m.pattern().as_usize()))
         .collect();
@@ -1431,7 +1622,10 @@ pub fn link_one(p: &Project, names: &[String]) -> Vec<Edge> {
     let mut hits: BTreeMap<&str, Vec<(&str, usize)>> = BTreeMap::new();
     for (rel, t) in &p.texts {
         for pat in word_matches(&ac, t) {
-            let per_file = hits.entry(others[pat]).or_default();
+            let Some(&other) = others.get(pat) else {
+                continue;
+            };
+            let per_file = hits.entry(other).or_default();
             match per_file.last_mut() {
                 Some((r, n)) if *r == rel.as_str() => *n += 1,
                 _ => per_file.push((rel.as_str(), 1)),
@@ -1457,6 +1651,7 @@ pub fn link_one(p: &Project, names: &[String]) -> Vec<Edge> {
 }
 
 /// Worker entry point: analyze, resolve outgoing references into `Project::edges`, then drop `Project::texts`.
+#[must_use]
 pub fn analyze_linked(path: &Path, names: &[String]) -> Project {
     let mut p = analyze_project(path);
     p.edges = link_one(&p, names);
@@ -1465,6 +1660,7 @@ pub fn analyze_linked(path: &Path, names: &[String]) -> Project {
 }
 
 /// Domain term statistics from class names (camelCase tokens weighted by entity-ness).
+#[must_use]
 pub fn term_stats(projects: &[Project]) -> Terms {
     let mut terms = Terms::new();
     for p in projects {
@@ -1608,13 +1804,19 @@ mod tests {
     #[test]
     fn ctor_fields_requires_simple_prefix() {
         let text = "class Foo : Bar(val x: Int)";
-        assert!(ctor_fields(text, text.find("Foo").unwrap() + 3).is_empty());
+        assert_eq!(
+            ctor_fields(text, text.find("Foo").unwrap() + 3),
+            [] as [(std::string::String, std::string::String); 0]
+        );
         let text = "class Foo @Inject constructor(val x: Int)";
         assert_eq!(
             ctor_fields(text, 9),
             vec![("x".to_string(), "Int".to_string())]
         );
-        assert!(ctor_fields("class Foo", 9).is_empty());
+        assert_eq!(
+            ctor_fields("class Foo", 9),
+            [] as [(std::string::String, std::string::String); 0]
+        );
     }
 
     #[test]
@@ -1623,9 +1825,12 @@ mod tests {
         assert_eq!(enum_values(text, 12), ["NEW", "IN_PROGRESS", "DONE"]);
         let text = "enum class S { /* AAA */ OPEN, CLOSED }";
         assert_eq!(enum_values(text, 12), ["OPEN", "CLOSED"]);
-        assert!(enum_values("enum class S", 12).is_empty());
+        assert_eq!(
+            enum_values("enum class S", 12),
+            [] as [std::string::String; 0]
+        );
         let far = format!("enum class S{} {{ ABC }}", " ".repeat(200));
-        assert!(enum_values(&far, 12).is_empty());
+        assert_eq!(enum_values(&far, 12), [] as [std::string::String; 0]);
     }
 
     #[test]
@@ -1666,7 +1871,10 @@ mod tests {
         assert_eq!(out[0].layer, "entity");
         let mut out = Vec::new();
         extract_classes("entity/Order.kt", "class Order(val id: Int)", &mut out);
-        assert!(out[0].fields.is_empty());
+        assert_eq!(
+            out[0].fields,
+            [] as [(std::string::String, std::string::String); 0]
+        );
         assert_eq!(out[0].layer, "entity");
     }
 
@@ -2072,7 +2280,7 @@ class A {
         );
         let names: Vec<String> = ["me", "foo", "foo-bar", "bar"]
             .iter()
-            .map(|s| s.to_string())
+            .map(std::string::ToString::to_string)
             .collect();
         let edges = link_one(&p, &names);
         let got: Vec<_> = edges.iter().map(|e| (e.to.as_str(), e.weight)).collect();
@@ -2194,10 +2402,7 @@ class A {
         w("node_modules/skip/index.js", "x\n");
         w("big.json", &"a\n".repeat(10));
         let files = textutil::walk(&root);
-        let mut scan = Scan::default();
-        for f in &files {
-            scan.add_file(&root, f);
-        }
+        let scan = Scan::run(&root, &files);
         assert_eq!(files.len(), 7);
         assert_eq!(scan.tags, set(&["maven", "kotlin"]));
         assert_eq!(scan.lang_files["Kotlin"], 3);
@@ -2229,8 +2434,7 @@ class A {
     fn catalog_text_is_kept_in_meta() {
         let dir = tempfile::tempdir().unwrap();
         fs::write(dir.path().join("catalog-info.yaml"), "description: hi\n").unwrap();
-        let mut scan = Scan::default();
-        scan.add_file(dir.path(), &dir.path().join("catalog-info.yaml"));
+        let scan = Scan::run(dir.path(), &[dir.path().join("catalog-info.yaml")]);
         assert_eq!(scan.meta.catalog.as_deref(), Some("description: hi\n"));
         assert_eq!(scan.texts.len(), 1);
     }
@@ -2239,5 +2443,94 @@ class A {
     fn char_prefix_respects_boundaries() {
         assert_eq!(char_prefix("héllo", 2), "hé");
         assert_eq!(char_prefix("ab", 5), "ab");
+    }
+
+    #[test]
+    fn extractors_tolerate_bad_offsets() {
+        // Offsets inside a multibyte char or past the end must not panic.
+        assert_eq!(ctor_fields("é(val a: Int)", 1).len(), 0);
+        assert_eq!(ctor_fields("x", 99).len(), 0);
+        assert_eq!(enum_values("é{A_B}", 1).len(), 0);
+        assert_eq!(enum_values("x", 99).len(), 0);
+        assert_eq!(enum_values("enum E {A_B, C_D}", 6), ["A_B", "C_D"]);
+        assert_eq!(
+            ctor_fields("class A(val x: Int)", 7),
+            [("x".into(), "Int".into())]
+        );
+        assert_eq!(ctor_fields("class A)(val x: Int", 7).len(), 0);
+    }
+
+    #[test]
+    fn read_if_checks_size_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("f.txt");
+        fs::write(&p, "abc").unwrap();
+        assert_eq!(read_if(&p, |s| s <= 3).unwrap().unwrap(), b"abc");
+        assert_eq!(read_if(&p, |s| s < 3).unwrap_err(), 3);
+        assert_eq!(
+            read_if(&dir.path().join("nope"), |_| true).unwrap_err(),
+            u64::MAX
+        );
+        // A directory opens but cannot be read.
+        assert!(
+            read_if(dir.path(), |_| true).is_ok_and(|b| b.is_none())
+                || read_if(dir.path(), |_| true).is_err()
+        );
+    }
+
+    #[test]
+    fn scan_respects_text_cap_in_file_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let n = MAX_TEXT_FILES + SCAN_CHUNK + 5;
+        let files: Vec<PathBuf> = (0..n)
+            .map(|i| {
+                let p = dir.path().join(format!("f{i:05}.txt"));
+                fs::write(&p, "x\n").unwrap();
+                p
+            })
+            .collect();
+        let scan = Scan::run(dir.path(), &files);
+        assert_eq!(scan.texts.len(), MAX_TEXT_FILES);
+        assert_eq!(scan.texts[0].0, "f00000.txt");
+        assert_eq!(
+            scan.texts[MAX_TEXT_FILES - 1].0,
+            format!("f{:05}.txt", MAX_TEXT_FILES - 1)
+        );
+    }
+
+    #[test]
+    fn analyze_project_survives_odd_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("odd-proj");
+        let mut deep_dir = root.clone();
+        for i in 0..40 {
+            deep_dir.push(format!("d{i}"));
+        }
+        fs::create_dir_all(&deep_dir).unwrap();
+        fs::create_dir_all(root.join("src/main/kotlin/é")).unwrap();
+        let w = |rel: &str, bytes: &[u8]| fs::write(root.join(rel), bytes).unwrap();
+        w("blob.bin", &[0, 159, 146, 150, 255, 0]);
+        w("bad.md", &[0xff, 0xfe, b'#', b' ', 0xc3]);
+        w("bad.kt", &[b'c', b'l', 0xe9, b'\n', 0xff]);
+        w("empty.kt", b"");
+        w("empty.yaml", b"");
+        w("empty.org", b"");
+        w("catalog-info.yaml", b"");
+        w("日本語.md", "# 見出し\n\n本文本文本文本文本文本文本文本文本文本文本文本文本文本文本文本文本文本文本文\n".as_bytes());
+        w(
+            "src/main/kotlin/é/Ünï.kt",
+            "package é\nenum class E { A_B, C_D\n".as_bytes(),
+        );
+        w("src/main/kotlin/é/T.kt", b"data class T(val a: Int\n");
+        w("ünï.scm", b"(define-module (a b)\n(use-modules (c d)");
+        w("x.el", b"(defun");
+        w("pom.xml", b"<artifactId>");
+        w("Dockerfile", &[0xff, b'F']);
+        fs::write(deep_dir.join("deep.txt"), "TODO: something deep here\n").unwrap();
+        let p = analyze_project(&root);
+        assert_eq!(p.name, "odd-proj");
+        assert!(p.total_files >= 14);
+        let linked = analyze_linked(&root, &["other".to_string()]);
+        assert_eq!(linked.texts.len(), 0);
     }
 }

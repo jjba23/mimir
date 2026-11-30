@@ -18,6 +18,7 @@ static TYPE_NOISE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[?\s]").unwra
 static TYPE_REF: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[A-Z]\w+").unwrap());
 
 /// System map flowchart grouped by project kind (at most 90 heaviest edges).
+#[must_use]
 pub fn mermaid_system(projects: &[Project], edges: &[Edge]) -> String {
     const MAX_EDGES: usize = 90;
     let mut lines = String::from("flowchart LR");
@@ -153,6 +154,7 @@ pub fn mermaid_classes(p: &Project) -> String {
 }
 
 /// Package structure chart; empty when no packages.
+#[must_use]
 pub fn mermaid_packages(p: &Project) -> String {
     if p.packages.is_empty() {
         return String::new();
@@ -178,7 +180,7 @@ pub fn mermaid_packages(p: &Project) -> String {
 pub fn mermaid_components(p: &Project) -> String {
     const LIMIT: usize = 45;
     let comps = &p.architecture.components;
-    let edges = &comps.edges[..comps.edges.len().min(LIMIT)];
+    let edges = comps.edges.get(..LIMIT).unwrap_or(&comps.edges);
     if edges.is_empty() {
         return String::new();
     }
@@ -211,6 +213,7 @@ pub fn mermaid_components(p: &Project) -> String {
 }
 
 /// Type hierarchy class diagram (up to ~40 edges); empty when no inheritance.
+#[must_use]
 pub fn mermaid_inheritance(p: &Project) -> String {
     const LIMIT: usize = 40;
     const PER_PARENT: usize = 6;
@@ -225,7 +228,9 @@ pub fn mermaid_inheritance(p: &Project) -> String {
                     parents.push((s.as_str(), Vec::new()));
                     parents.len() - 1
                 });
-                parents[i].1.push(c.name.as_str());
+                if let Some((_, kids)) = parents.get_mut(i) {
+                    kids.push(c.name.as_str());
+                }
             }
         }
     }
@@ -280,7 +285,10 @@ mod tests {
     fn class(name: &str, supers: &[&str]) -> ClassInfo {
         ClassInfo {
             name: name.into(),
-            supers: supers.iter().map(|s| s.to_string()).collect(),
+            supers: supers
+                .iter()
+                .map(std::string::ToString::to_string)
+                .collect(),
             ..Default::default()
         }
     }

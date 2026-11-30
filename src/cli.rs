@@ -37,6 +37,9 @@ pub struct Cli {
     /// Skip video generation (much faster)
     #[arg(long)]
     pub no_video: bool,
+    /// Never download Mermaid (use a cached copy or the CDN); also enabled by `WORK_ATLAS_OFFLINE=1`
+    #[arg(long)]
+    pub offline: bool,
     /// Analyze only these project directory names
     #[arg(long, num_args = 0.., value_name = "NAME")]
     pub only: Vec<String>,
@@ -49,6 +52,7 @@ pub struct Cli {
 }
 
 /// Expand a leading `~` using `home`.
+#[must_use]
 pub fn expand_tilde_with(p: &Path, home: Option<&Path>) -> PathBuf {
     match (p.strip_prefix("~"), home) {
         (Ok(rest), Some(h)) => h.join(rest),
@@ -61,6 +65,7 @@ fn home_dir() -> Option<PathBuf> {
 }
 
 /// Expand a leading `~` using `$HOME`.
+#[must_use]
 pub fn expand_tilde(p: &Path) -> PathBuf {
     expand_tilde_with(p, home_dir().as_deref())
 }
@@ -306,7 +311,7 @@ pub fn run<I: IntoIterator<Item = OsString>>(args: I) -> Result<u8> {
     let t2 = Instant::now();
     let insights = deep::insights(&projects);
     let site = render::build_site(&projects, &edges, &terms, &insights, nvid > 0);
-    html::write_site(&out, &site, &projects, jobs)?;
+    html::write_site_opts(&out, &site, &projects, jobs, cli.offline || html::offline())?;
     let t3 = Instant::now();
     println!(
         "done: {} projects, {} relations, {nvid} videos -> {}/index.html (analyze {:.1}s, video {:.1}s, render {:.1}s, {jobs} workers)",
@@ -380,7 +385,7 @@ mod tests {
 
     #[test]
     fn parse_empty_only_and_errors() {
-        assert!(args(&["--only"]).only.is_empty());
+        assert_eq!(args(&["--only"]).only, [] as [std::string::String; 0]);
         assert!(parse_args(["work-atlas", "--bogus"].map(OsString::from)).is_err());
         assert!(parse_args(["work-atlas", "-j", "x"].map(OsString::from)).is_err());
     }
