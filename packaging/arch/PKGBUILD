@@ -5,7 +5,7 @@
 
 # Maintainer: Josep Bigorra <jjbigorra@gmail.com>
 pkgname=work-atlas
-pkgver=0.4.0
+pkgver=0.5.0
 pkgrel=1
 pkgdesc="Generate architecture, domain and dependency documentation from a directory of projects"
 arch=('x86_64' 'aarch64')

@@ -17,7 +17,7 @@
 (define-public work-atlas
   (package
     (name "work-atlas")
-    (version "0.4.0")
+    (version "0.5.0")
     (source
      (local-file %source-dir
                  #:recursive? #t

@@ -16,7 +16,7 @@
 #
 
 Name:           work-atlas
-Version:        0.4.0
+Version:        0.5.0
 Release:        0
 Summary:        Generate architecture, domain and dependency documentation from projects
 License:        MIT
@@ -77,6 +77,8 @@ scripts/install.sh --prefix /usr --destdir %{buildroot} --no-build
 %{_bindir}/work-atlas
 
 %changelog
+* Mon Nov 30 2026 Josep Bigorra <jjbigorra@gmail.com> - 0.5.0
+- aligns the repository with the rest of the workshop: the maak release ritual, a Byggsteg pull-request gate, Guix and Nix recipes, packaging for four distributions, badges, and the documents in Org (README.org and NEWS.org). The atlas the binary writes is unchanged.
 * Mon Nov 30 2026 Josep Bigorra <jjbigorra@gmail.com> - 0.4.0
 - Initial package: the atlas of a directory of projects, written as HTML,
   Markdown, Mermaid diagrams, SVG images and optional videos, from one static
