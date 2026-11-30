@@ -84,16 +84,52 @@ def svg_system(projects: list[dict], edges: list[dict]) -> str:
         d = math.hypot(dx, dy) or 1
         x1, y1, x2, y2 = x1 + dx / d * 14, y1 + dy / d * 14, x2 - dx / d * 18, y2 - dy / d * 18
         op = 0.25 + 0.6 * e["weight"] / maxw
-        out.append(f'<path d="M{x1:.0f} {y1:.0f} Q{cx:.0f} {cy:.0f} {x2:.0f} {y2:.0f}" fill="none" stroke="#94a3b8" stroke-opacity="{op:.2f}" '
+        out.append(f'<path class="edge" data-from="{html.escape(e["from"])}" data-to="{html.escape(e["to"])}" data-w="{e["weight"]}" '
+                   f'd="M{x1:.0f} {y1:.0f} Q{cx:.0f} {cy:.0f} {x2:.0f} {y2:.0f}" fill="none" stroke="#94a3b8" stroke-opacity="{op:.2f}" '
                    f'stroke-width="{1 + 2 * e["weight"] / maxw:.1f}" marker-end="url(#a)"/>')
     for name, (x, y, a) in pos.items():
         col = KIND_COLOR[kind[name]]
         anchor = "start" if math.cos(a) >= 0 else "end"
         tx = x + (20 if anchor == "start" else -20)
-        out.append(f'<circle cx="{x:.0f}" cy="{y:.0f}" r="11" fill="{col}" stroke="#fff" stroke-width="1.5"/>')
-        out.append(f'<text x="{tx:.0f}" y="{y + 4:.0f}" text-anchor="{anchor}" font-size="13" fill="#e2e8f0">{html.escape(name)}</text>')
+        out.append(f'<a href="projects/{html.escape(name)}.html"><g class="node" data-name="{html.escape(name)}" data-kind="{kind[name]}" style="cursor:pointer">'
+                   f'<circle cx="{x:.0f}" cy="{y:.0f}" r="11" fill="{col}" stroke="#fff" stroke-width="1.5"/>'
+                   f'<text x="{tx:.0f}" y="{y + 4:.0f}" text-anchor="{anchor}" font-size="13" fill="#e2e8f0">{html.escape(name)}</text></g></a>')
     for i, (k, c) in enumerate(KIND_COLOR.items()):
         out.append(f'<circle cx="30" cy="{30 + i * 22}" r="6" fill="{c}"/><text x="44" y="{34 + i * 22}" font-size="12" fill="#cbd5e1">{KIND_LABEL[k]}</text>')
+    out.append("</svg>")
+    return "\n".join(out)
+
+
+def svg_ego(p: dict, edges: list[dict], kinds: dict, limit: int = 12) -> str:
+    """Neighbourhood graph of one project: referenced-by on the left, references on the right."""
+    n = p["name"]
+    outs = sorted((e for e in edges if e["from"] == n), key=lambda e: -e["weight"])[:limit]
+    ins = sorted((e for e in edges if e["to"] == n), key=lambda e: -e["weight"])[:limit]
+    if not outs and not ins:
+        return ""
+    rows = max(len(outs), len(ins), 1)
+    W, H = 900, 50 + rows * 34
+    cy = H / 2
+    out = [f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {W} {H}" width="{W}" height="{H}" font-family="-apple-system,Helvetica,Arial,sans-serif">',
+           '<defs><marker id="arr-ego" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">'
+           '<path d="M0 0L10 5L0 10z" fill="#94a3b8"/></marker></defs>', f'<rect width="{W}" height="{H}" fill="#0f172a" rx="14"/>',
+           f'<text x="20" y="22" font-size="12" fill="#94a3b8">referenced by</text><text x="{W - 20}" y="22" font-size="12" fill="#94a3b8" text-anchor="end">mentions / depends on</text>']
+
+    def col(items, x, side):
+        for i, e in enumerate(items):
+            other = e["from"] if side == "l" else e["to"]
+            y = 50 + i * 34 + (rows - len(items)) * 17
+            x1, x2 = (x + 230, 350) if side == "l" else (550, x)
+            out.append(f'<path d="M{x1} {y} C{(x1 + x2) / 2} {y} {(x1 + x2) / 2} {cy} {x2} {cy}" fill="none" stroke="#94a3b8" '
+                       f'stroke-opacity=".6" stroke-width="{1 + min(e["weight"], 8) / 3:.1f}"' + (' marker-end="url(#arr-ego)"' if side == "r" else "") + "/>")
+            c = KIND_COLOR.get(kinds.get(other, "other"), "#64748b")
+            out.append(f'<a href="{html.escape(other)}.html"><rect x="{x}" y="{y - 13}" width="230" height="26" rx="6" fill="{c}33" stroke="{c}"/>'
+                       f'<text x="{x + 115}" y="{y + 4}" font-size="12" fill="#e2e8f0" text-anchor="middle">{html.escape(other[:34])} ×{e["weight"]}</text></a>')
+    col(ins, 20, "l")
+    col(outs, W - 250, "r")
+    c = KIND_COLOR[p["kind"]]
+    out.append(f'<rect x="350" y="{cy - 20}" width="200" height="40" rx="10" fill="{c}" stroke="#fff"/>'
+               f'<text x="450" y="{cy + 5}" font-size="13" font-weight="700" fill="#fff" text-anchor="middle">{html.escape(n[:28])}</text>')
     out.append("</svg>")
     return "\n".join(out)
 
@@ -256,6 +292,7 @@ def project_md(p: dict, edges: list[dict]) -> str:
     incoming = [e for e in edges if e["to"] == n]
     if outgoing or incoming:
         out.append("## Relations to other projects\n")
+        out.append(f"![Relations](../assets/{n}-relations.svg)\n")
         if outgoing:
             out.append("**Mentions / depends on**\n")
             out += [f"- [{e['to']}]({e['to']}.md) — {e['weight']} reference(s), e.g. `{e['evidence'][0]}`" for e in outgoing]
@@ -374,16 +411,109 @@ th{background:var(--card)}tr:nth-child(even) td{background:var(--card)}
 code{background:var(--code);padding:.1em .4em;border-radius:4px;font-size:.88em}pre{background:var(--code);padding:14px;border-radius:10px;overflow:auto}pre code{background:none;padding:0}
 pre.mermaid{background:var(--card);border:1px solid var(--border);text-align:center}
 img{max-width:100%;border-radius:12px}a{color:var(--accent)}
+#navq{width:100%;margin:12px 0 0;padding:7px 10px;border:1px solid var(--border);border-radius:6px;background:var(--bg);color:var(--fg);font:inherit}
+.tblq{width:100%;max-width:360px;margin:8px 0;padding:6px 10px;border:1px solid var(--border);border-radius:6px;background:var(--bg);color:var(--fg);font:inherit}
+th.sortable{cursor:pointer;user-select:none}th.sortable:hover{color:var(--accent)}
+#toc{border:1px solid var(--border);background:var(--card);border-radius:10px;padding:10px 18px;margin:0 0 1.5em;font-size:14px}
+#toc b{color:var(--muted);font-size:12px;text-transform:uppercase;letter-spacing:.08em}
+#toc a{display:inline-block;margin:2px 14px 2px 0;text-decoration:none}
+pre.mermaid:not([data-processed]){min-height:2em;color:var(--muted);text-align:left;white-space:pre-wrap;font-size:12px}
 @media(max-width:800px){body{display:block}nav{position:static;width:auto;height:auto}main{padding:20px}}
+#sres a{padding:3px 10px;border-bottom:1px solid var(--border)}#sres small{color:var(--muted);font-size:11px}#sres a:hover small{color:#fff}
+#relctl{margin:8px 0;font-size:14px;display:flex;gap:14px;flex-wrap:wrap;align-items:center}#relctl input[type=text],#focusq{padding:4px 8px;border:1px solid var(--border);border-radius:6px;background:var(--bg);color:var(--fg)}
+main svg{max-width:100%;height:auto}
+"""
+JS = """
+(function(){
+const q=document.getElementById("navq");
+if(q){const res=document.getElementById("sres"),R=window.ATLAS_ROOT||"";
+ const esc=s=>String(s).replace(/[&<>]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;"}[c]));
+ q.addEventListener("input",()=>{const v=q.value.trim().toLowerCase();
+  document.querySelectorAll("nav a").forEach(a=>{if(!a.closest("#sres"))a.style.display=!v||a.textContent.toLowerCase().includes(v)?"":"none"});
+  if(!v){res.innerHTML="";return;}
+  const terms=v.split(/\\s+/),hits=[];
+  for(const e of window.ATLAS_INDEX||[]){const t=e[1].toLowerCase(),h=(e[1]+" "+e[2]).toLowerCase();
+   if(!terms.every(x=>h.includes(x)))continue;
+   hits.push([t===v?0:t.startsWith(v)?1:t.includes(v)?2:3,e]);}
+  hits.sort((a,b)=>a[0]-b[0]);
+  res.innerHTML=hits.slice(0,30).map(([,e])=>`<a href="${R}${e[3]}"><small>${e[0]}</small> ${esc(e[1])}<br><small>${esc(e[2].slice(0,70))}</small></a>`).join("")||"<small>No results</small>";});
+ q.addEventListener("keydown",e=>{if(e.key==="Enter"){const f=res.querySelector("a");if(f)location.href=f.href;}if(e.key==="Escape"){q.value="";q.dispatchEvent(new Event("input"));q.blur();}});
+ addEventListener("keydown",e=>{if(e.key==="/"&&!/INPUT|TEXTAREA/.test(document.activeElement.tagName)){e.preventDefault();q.focus();}});}
+const sm=document.querySelector("svg .node")?.closest("svg");
+if(sm){const nodes=[...sm.querySelectorAll(".node")],edges=[...sm.querySelectorAll(".edge")];
+ const kinds=[...new Set(nodes.map(n=>n.dataset.kind))],maxw=Math.max(...edges.map(e=>+e.dataset.w),1);
+ const bar=document.createElement("div");bar.id="relctl";
+ bar.innerHTML=kinds.map(k=>`<label><input type="checkbox" data-k="${k}" checked> ${k}</label>`).join(" ")+
+  ` <label>min refs <input type="range" id="minw" min="1" max="${maxw}" value="1"><span id="minwv">1</span></label> <input id="focusq" placeholder="focus project…">`;
+ sm.before(bar);
+ const apply=()=>{const on=new Set([...bar.querySelectorAll("[data-k]")].filter(c=>c.checked).map(c=>c.dataset.k));
+  const mw=+bar.querySelector("#minw").value,fq=bar.querySelector("#focusq").value.toLowerCase();
+  bar.querySelector("#minwv").textContent=mw;
+  const kind={},vis=new Set();nodes.forEach(n=>kind[n.dataset.name]=n.dataset.kind);
+  edges.forEach(e=>{const ok=on.has(kind[e.dataset.from])&&on.has(kind[e.dataset.to])&&+e.dataset.w>=mw&&(!fq||e.dataset.from.toLowerCase().includes(fq)||e.dataset.to.toLowerCase().includes(fq));
+   e.style.display=ok?"":"none";if(ok){vis.add(e.dataset.from);vis.add(e.dataset.to);}});
+  nodes.forEach(n=>{n.style.display=on.has(n.dataset.kind)&&(!fq||vis.has(n.dataset.name)||n.dataset.name.toLowerCase().includes(fq))?"":"none"});};
+ bar.addEventListener("input",apply);
+ nodes.forEach(n=>{n.addEventListener("mouseenter",()=>{const me=n.dataset.name,rel=new Set([me]);
+  edges.forEach(e=>{const hit=e.dataset.from===me||e.dataset.to===me;if(hit){rel.add(e.dataset.from);rel.add(e.dataset.to);}e.style.opacity=hit?1:.04;});
+  nodes.forEach(m=>m.style.opacity=rel.has(m.dataset.name)?1:.25);});
+  n.addEventListener("mouseleave",()=>{edges.forEach(e=>e.style.opacity="");nodes.forEach(m=>m.style.opacity="");});});}
+const on=document.querySelector("nav a.on");if(on)on.scrollIntoView({block:"center"});
+const hs=[...document.querySelectorAll("main h2[id]")];
+if(hs.length>=3){const t=document.createElement("div");t.id="toc";
+ t.innerHTML="<b>On this page</b><br>"+hs.map(h=>`<a href="#${h.id}">${h.textContent}</a>`).join("");
+ const h1=document.querySelector("main h1");(h1?h1.nextElementSibling:document.querySelector("main")).before(t);}
+document.querySelectorAll("main table").forEach(tb=>{
+ const rows=[...tb.tBodies[0]?.rows||[]];
+ if(rows.length>=8){const i=document.createElement("input");i.className="tblq";i.placeholder="Filter table…";
+  i.addEventListener("input",()=>{const v=i.value.toLowerCase();rows.forEach(r=>r.style.display=r.textContent.toLowerCase().includes(v)?"":"none");});
+  tb.before(i);}
+ tb.querySelectorAll("th").forEach((th,c)=>{th.classList.add("sortable");let asc=true;
+  th.addEventListener("click",()=>{const key=r=>{const s=r.cells[c]?.textContent.trim().replace(/,/g,"")||"";return isNaN(s)||s===""?s.toLowerCase():parseFloat(s)};
+   rows.sort((a,b)=>{const x=key(a),y=key(b);return (x>y?1:x<y?-1:0)*(asc?1:-1)});asc=!asc;rows.forEach(r=>tb.tBodies[0].appendChild(r));});});
+});
+})();
 """
 SHELL = """<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>{title} · Work Atlas</title><style>{css}</style></head><body>
 <nav>{nav}</nav><main>{body}</main>
-<script type="module">
+<script>var ATLAS_ROOT="{prefix}";</script><script src="{prefix}search-index.js"></script>
+<script>{js}</script>
+{mermaid}</body></html>"""
+
+MERMAID_LOCAL = """<script src="{prefix}assets/mermaid.min.js"></script>
+<script>mermaid.initialize({{startOnLoad:true,theme:matchMedia("(prefers-color-scheme: dark)").matches?"dark":"default",securityLevel:"loose"}});</script>"""
+MERMAID_CDN = """<script type="module">
 import mermaid from "https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs";
 const dark=matchMedia("(prefers-color-scheme: dark)").matches;
 mermaid.initialize({{startOnLoad:true,theme:dark?"dark":"default",securityLevel:"loose"}});
-</script></body></html>"""
+</script>"""
+MERMAID_URL = "https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"
+
+
+def ensure_mermaid(out: Path) -> bool:
+    """Make assets/mermaid.min.js available (cached in ~/.cache/workatlas); False if it cannot be obtained."""
+    dest = out / "assets" / "mermaid.min.js"
+    cache = Path.home() / ".cache" / "workatlas" / "mermaid.min.js"
+    try:
+        if not cache.exists() or cache.stat().st_size < 100_000:
+            import urllib.request
+            cache.parent.mkdir(parents=True, exist_ok=True)
+            with urllib.request.urlopen(MERMAID_URL, timeout=30) as r:
+                cache.write_bytes(r.read())
+        shutil.copyfile(cache, dest)
+        return True
+    except Exception as ex:  # offline: fall back to CDN
+        print(f"  (could not fetch mermaid for offline use: {ex}; using CDN)")
+        return False
+
+
+def inline_svgs(h: str, out: Path) -> str:
+    """Inline relation/system-map SVGs so their nodes are clickable and filterable."""
+    def sub(m):
+        f = out / "assets" / f"{m.group(1)}.svg"
+        return f.read_text() if f.exists() else m.group(0)
+    return re.sub(r'<img src="(?:\.\./)?assets/((?:system-map|[^"/]+-relations))\.svg"[^>]*>', sub, h)
 
 
 def md_to_html_fragment(md: str) -> str:
@@ -398,7 +528,7 @@ def nav_html(projects, prefix: str, current: str) -> str:
     def a(href, label):
         cls = ' class="on"' if href == current else ""
         return f'<a{cls} href="{prefix}{href}">{html.escape(label)}</a>'
-    parts = ['<div class="brand">🗺 Work Atlas</div>', "<h2>Overview</h2>", a("index.html", "Home"), a("system.html", "System map"),
+    parts = ['<div class="brand">🗺 Work Atlas</div>', '<input id="navq" type="search" placeholder="Search everything (press /)">', '<div id="sres"></div>', "<h2>Overview</h2>", a("index.html", "Home"), a("system.html", "System map"),
              a("domain.html", "Domain"), a("glossary.html", "Glossary")]
     for k in KIND_LABEL:
         ps = [p for p in projects if p["kind"] == k]
@@ -408,28 +538,57 @@ def nav_html(projects, prefix: str, current: str) -> str:
     return "".join(parts)
 
 
-def write_page(out: Path, rel: str, md: str, title: str, projects) -> None:
+def write_page(out: Path, rel: str, md: str, title: str, projects, local_mermaid: bool = False) -> None:
     md_path = out / rel
     md_path.parent.mkdir(parents=True, exist_ok=True)
     md_path.write_text(md)
     prefix = "../" * rel.count("/")
-    page = SHELL.format(title=html.escape(title), css=CSS, nav=nav_html(projects, prefix, rel[:-3] + ".html"), body=md_to_html_fragment(md))
+    mer = (MERMAID_LOCAL if local_mermaid else MERMAID_CDN).format(prefix=prefix)
+    body = inline_svgs(md_to_html_fragment(md), out)
+    page = SHELL.format(title=html.escape(title), css=CSS, js=JS, prefix=prefix, mermaid=mer,
+                        nav=nav_html(projects, prefix, rel[:-3] + ".html"), body=body)
     md_path.with_suffix(".html").write_text(page)
 
 
+def search_index(projects, terms) -> list:
+    """Entries: [type, title, searchable detail, url relative to site root]."""
+    idx = []
+    for p in projects:
+        n, u = p["name"], f"projects/{p['name']}.html"
+        idx.append(["project", n, (p["meta"].get("description") or p["meta"].get("readme_summary") or "") + " " + " ".join(p["tags"]), u])
+        for c in concepts(p, 200):
+            idx.append(["concept", c["name"], f"{n}: {c['doc'] or c['kind']}", u])
+        for e in p["endpoints"][:200]:
+            idx.append(["endpoint", f"{e['method']} {e['path']}", n, u])
+        for t in p["topics"]:
+            idx.append(["topic", t, n, u])
+        for c in p["collections"]:
+            idx.append(["collection", c, n, u])
+    for t, d in terms.items():
+        idx.append(["term", t, ", ".join(d["projects"]), "domain.html"])
+    return idx
+
+
 def render_all(projects, edges, terms, out: Path, has_video: bool) -> None:
+    import json
     (out / "assets").mkdir(parents=True, exist_ok=True)
     (out / "diagrams").mkdir(exist_ok=True)
+    local = ensure_mermaid(out)
+    (out / "search-index.js").write_text("window.ATLAS_INDEX=" + json.dumps(search_index(projects, terms), ensure_ascii=False) + ";")
+    kinds = {p["name"]: p["kind"] for p in projects}
     (out / "assets" / "system-map.svg").write_text(svg_system(projects, edges))
     (out / "diagrams" / "system.mmd").write_text(mermaid_system(projects, edges))
     for p in projects:
         (out / "assets" / f"{p['name']}-languages.svg").write_text(svg_language_bar(p))
+        ego = svg_ego(p, edges, kinds)
+        if ego:
+            (out / "assets" / f"{p['name']}-relations.svg").write_text(ego)
         for kind, fn in (("flow", mermaid_flow), ("classes", mermaid_classes), ("packages", mermaid_packages)):
             body = fn(p)
             if body:
                 (out / "diagrams" / f"{p['name']}-{kind}.mmd").write_text(body + "\n")
-        write_page(out, f"projects/{p['name']}.md", project_md(p, edges), p["name"], projects)
-    write_page(out, "index.md", index_md(projects, edges, terms, has_video), "Home", projects)
-    write_page(out, "system.md", system_md(projects, edges), "System map", projects)
-    write_page(out, "domain.md", domain_md(projects, terms), "Domain", projects)
-    write_page(out, "glossary.md", glossary_md(projects, terms), "Glossary", projects)
+        write_page(out, f"projects/{p['name']}.md", project_md(p, edges), p["name"], projects, local)
+    write_page(out, "index.md", index_md(projects, edges, terms, has_video), "Home", projects, local)
+    write_page(out, "system.md", system_md(projects, edges), "System map", projects, local)
+    write_page(out, "domain.md", domain_md(projects, terms), "Domain", projects, local)
+    write_page(out, "glossary.md", glossary_md(projects, terms), "Glossary", projects, local)
