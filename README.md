@@ -15,10 +15,16 @@ Pure Python standard library. External tools: `pandoc` (required), Google Chrome
 - **Scheme (Guile) and Emacs Lisp:** modules, public API (name, kind, signature, docstring, documented %), interactive commands, records/structs as domain concepts, libraries used, test counts and test files.
 - **Org and docs:** `README.org` parsing, Org notes with open/done TODO counts, release headings from `CHANGELOG`/`NEWS`, `VISION.md` summary.
 - **All languages:** TODO/FIXME markers, tooling tags (Maven, Gradle, Guix, Nix, Maak, Docker, Helm, Terraform...), project-to-project references.
+- **Dependencies:** structured list with versions and scopes from `pom.xml`, Gradle, `package.json`, `requirements.txt`, Guix manifests/channels, Nix flakes and Elisp lock files; cross-project shared dependencies and **version drift**.
+- **Architecture:** detected styles (layered, hexagonal, event-driven, CQRS, REST service, modular, IaC...), component dependency graph from imports (Kotlin/Java packages, Scheme modules, Elisp features) with fan-in/fan-out/instability metrics and **dependency cycles**, framework stereotypes, type hierarchy (extends/implements), key operations per class.
+- **Design patterns:** factories, builders, strategies, adapters/ports, repositories, rules/specifications, value objects, sealed hierarchies, macros/DSLs, generic functions, hooks.
+- **Integrations & runtime:** external systems (databases, brokers, cloud, observability), Kafka topics consumed/produced, referenced hosts, environment variables and config properties, GitHub workflows (triggers, jobs, reusable workflows), Dockerfiles, Helm charts, Terraform resources, Kubernetes kinds, ADRs.
+- **Domain language:** acronyms and defined terms from docs, tf-idf distinctive vocabulary per project, cross-project concept map, context map (projects sharing domain concepts), glossary.
 
 ## HTML features
 
-- Sidebar search over projects, concepts, endpoints, topics, collections, modules, public symbols and vocabulary (press `/`)
+- Sidebar search over projects, concepts, endpoints, topics, collections, modules, public symbols, dependencies, config keys, systems, patterns, decisions, acronyms and vocabulary (press `/`)
+- An **Architecture** page: styles per project, shared dependencies and drift, external-systems matrix, pattern totals, context map
 - Clickable system map with hover highlighting and filters (project kind, minimum references, focus text)
 - Per-project relations graph (referenced-by / references)
 - Sortable and filterable tables, on-page contents

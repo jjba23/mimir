@@ -331,6 +331,7 @@ def project_md(p: dict, edges: list[dict]) -> str:
         out.append("## Messaging\n\n" + "\n".join(f"- `{t}`" for t in p["topics"]) + "\n")
     if p["collections"]:
         out.append("## Persistence\n\n" + "\n".join(f"- MongoDB collection `{c}`" for c in p["collections"]) + "\n")
+    out += deep_sections(p)
     outgoing = [e for e in edges if e["from"] == n]
     incoming = [e for e in edges if e["to"] == n]
     if outgoing or incoming:
@@ -433,6 +434,219 @@ def glossary_md(projects, terms) -> str:
     out.append("\n## Technical term index\n\n| Term | Classes |\n|---|---|")
     for t, d in sorted(terms.items(), key=lambda kv: -kv[1]["score"])[:60]:
         out.append(f"| {t} | {', '.join('`' + c + '`' for c in d['classes'][:4])} |")
+    return "\n".join(out) + "\n"
+
+
+# ------------------------------------------------------------------ Deep sections
+def _tbl(head: list[str], rows: list[list], limit: int = 100) -> list[str]:
+    out = ["| " + " | ".join(head) + " |", "|" + "---|" * len(head)]
+    for r in rows[:limit]:
+        out.append("| " + " | ".join(str(c).replace("|", "/").replace("\n", " ") for c in r) + " |")
+    out.append("")
+    return out
+
+
+def mermaid_components(p: dict, limit: int = 45) -> str:
+    comps = p.get("architecture", {}).get("components", {})
+    edges = comps.get("edges", [])[:limit]
+    if not edges:
+        return ""
+    cyc = {n for c in comps.get("cycles", []) for n in c}
+    L = ["flowchart LR"]
+    names = sorted({e["from"] for e in edges} | {e["to"] for e in edges})
+    for n in names:
+        L.append(f'  {mid("c_" + n)}["{esc_label(n)}"]')
+    for e in edges:
+        L.append(f'  {mid("c_" + e["from"])} -->|{e["weight"]}| {mid("c_" + e["to"])}')
+    for n in names:
+        if n in cyc:
+            L.append(f'  style {mid("c_" + n)} stroke:#ef4444,stroke-width:2px')
+    return "\n".join(L)
+
+
+def mermaid_inheritance(p: dict, limit: int = 40) -> str:
+    names = {c["name"] for c in p["classes"]}
+    pairs = [(s, c["name"]) for c in p["classes"] for s in c.get("supers", []) if s in names and s != c["name"]]
+    if not pairs:
+        return ""
+    # collapse many implementations of the same interface
+    by_parent: dict[str, list[str]] = defaultdict(list)
+    for s, ch in pairs:
+        by_parent[s].append(ch)
+    L = ["classDiagram"]
+    n = 0
+    for parent, kids in sorted(by_parent.items(), key=lambda kv: -len(kv[1])):
+        for k in kids[:6]:
+            L.append(f"  {mid(parent)} <|-- {mid(k)}")
+            n += 1
+        if len(kids) > 6:
+            L.append(f'  {mid(parent)} : +{len(kids) - 6} more implementations')
+        if n >= limit:
+            break
+    return "\n".join(L)
+
+
+def deep_sections(p: dict) -> list[str]:
+    out: list[str] = []
+    arch = p.get("architecture", {})
+    if arch.get("styles"):
+        out.append("## Architecture\n")
+        out += [f"- **{s['style']}** — {s['why']}" for s in arch["styles"]]
+        out.append("")
+        st = arch.get("stereotypes") or {}
+        if st:
+            out.append("Framework stereotypes: " + ", ".join(f"`@{k}` ×{v}" for k, v in sorted(st.items(), key=lambda kv: -kv[1])) + "\n")
+        comps = arch.get("components", {})
+        cm = mermaid_components(p)
+        if cm:
+            out.append("### Component dependencies\n\nArrows mean *imports / uses*; numbers are import counts. Components in a dependency cycle are outlined in red.\n")
+            out.append(fence("mermaid", cm))
+            out += _tbl(["Component", "Files", "Fan-in", "Fan-out", "Instability"],
+                        [[f"`{m['component']}`", m["files"], m["fan_in"], m["fan_out"], m["instability"]] for m in comps.get("metrics", [])], 20)
+            out.append("_Instability = fan-out / (fan-in + fan-out): 0 is maximally stable (depended upon), 1 maximally unstable._\n")
+        for cyc in comps.get("cycles", []):
+            out.append(f"⚠ **Dependency cycle:** {' ↔ '.join(f'`{c}`' for c in cyc[:12])}\n")
+    pats = p.get("patterns", [])
+    if pats:
+        out.append("## Design patterns & idioms\n\nInferred from naming conventions, types and language constructs.\n")
+        out += _tbl(["Pattern", "Count", "Examples"], [[d["pattern"], d["count"], ", ".join(f"`{e}`" for e in d["examples"])] for d in pats])
+    inh = mermaid_inheritance(p)
+    if inh:
+        out.append("## Type hierarchy\n\n" + fence("mermaid", inh))
+    ext_supers = Counter(s for c in p["classes"] for s in c.get("supers", []) if s not in {x["name"] for x in p["classes"]})
+    if ext_supers:
+        out.append("**Extends / implements external types:** " + ", ".join(f"`{k}` ×{v}" for k, v in ext_supers.most_common(15)) + "\n")
+    ops = [c for c in p["classes"] if c.get("methods") and c["layer"] in ("entry", "service", "rules", "persistence")]
+    if ops:
+        out.append("## Key operations\n\nPublic functions of entry points, services, rules and repositories.\n")
+        rows = [[f"`{c['name']}`", c["layer"], ", ".join(f"`{m}`" + (f" — {d}" if d else "") for m, d in c["methods"][:6])] for c in
+                sorted(ops, key=lambda c: -len(c["methods"]))]
+        out += _tbl(["Class", "Layer", "Operations"], rows, 25)
+    deps = p.get("dependencies", [])
+    if deps:
+        c = Counter(d["scope"] for d in deps)
+        out.append("## Dependencies\n\n" + ", ".join(f"{v} {k}" for k, v in c.most_common()) + f" ({len(deps)} total, from {', '.join(sorted({d['file'] for d in deps})[:6])}).\n")
+        order = {"parent": 0, "compile": 1, "implementation": 1, "api": 1, "runtime": 1, "guix": 1, "elisp": 1}
+        out += _tbl(["Dependency", "Version", "Scope", "Ecosystem"],
+                    [[f"`{d['name']}`", d["version"] or "-", d["scope"], d["eco"]] for d in sorted(deps, key=lambda d: (order.get(d["scope"], 2), d["name"]))], 90)
+    ext = p.get("externals", [])
+    hosts = p.get("hosts", [])
+    prod, cons = p.get("topics_produced", []), p.get("topics_consumed", [])
+    if ext or hosts or prod or cons:
+        out.append("## External systems & integrations\n")
+        if ext:
+            out += _tbl(["System", "Evidence"], [[e["system"], f"`{e['evidence']}`"] for e in ext])
+        if cons:
+            out.append("**Consumes Kafka topics:** " + ", ".join(f"`{t}`" for t in cons) + "\n")
+        if prod:
+            out.append("**Produces to Kafka topics:** " + ", ".join(f"`{t}`" for t in prod) + "\n")
+        if hosts:
+            out.append("**Hosts referenced in code/config:** " + ", ".join(f"`{h}` ×{n}" for h, n in hosts[:12]) + "\n")
+    cfg = p.get("config", [])
+    if cfg:
+        out.append("## Configuration surface\n\nEnvironment variables and properties read by the project.\n")
+        out += _tbl(["Key", "Kind", "File"], [[f"`{c['key']}`", c["kind"], f"`{c['file']}`"] for c in cfg], 50)
+    rt = p.get("runtime", {})
+    if rt:
+        out.append("## Delivery & runtime\n")
+        if rt.get("workflows"):
+            out += _tbl(["Workflow", "Triggers", "Jobs", "Reusable workflows / actions"],
+                        [[w["name"], ", ".join(w["triggers"]) or "-", ", ".join(w["jobs"]) or "-", ", ".join(f"`{u}`" for u in w["uses"][:4])] for w in rt["workflows"]], 30)
+        if rt.get("docker"):
+            out += _tbl(["Dockerfile", "Base image(s)", "Ports", "Entry"], [[f"`{d['file']}`", ", ".join(f"`{f}`" for f in d["from"]), ", ".join(d["expose"]) or "-", f"`{d['entry']}`" if d["entry"] else "-"] for d in rt["docker"]])
+        if rt.get("helm"):
+            out += _tbl(["Helm chart", "Version", "Sub-charts"], [[h["name"], h["version"], ", ".join(h["deps"]) or "-"] for h in rt["helm"]])
+        if rt.get("terraform"):
+            out.append("**Terraform:** " + ", ".join(f"`{k}` ×{v}" for k, v in rt["terraform"].items()) + "\n")
+        if rt.get("kubernetes"):
+            out.append("**Kubernetes manifests:** " + ", ".join(f"`{k}` ×{v}" for k, v in rt["kubernetes"].items()) + "\n")
+    if p.get("decisions"):
+        out.append("## Architecture decisions\n")
+        out += _tbl(["Decision", "Status", "File"], [[d["title"], d["status"] or "-", f"`{d['file']}`"] for d in p["decisions"]])
+    if p.get("acronyms") or p.get("defined_terms"):
+        out.append("## Language used in the docs\n")
+        if p.get("acronyms"):
+            out += _tbl(["Acronym", "Meaning", "Source"], [[f"**{a['abbr']}**", a["expansion"], f"`{a['file']}`"] for a in p["acronyms"]], 40)
+        if p.get("defined_terms"):
+            out += _tbl(["Term", "Definition", "Source"], [[f"**{d['term']}**", d["definition"], f"`{d['file']}`"] for d in p["defined_terms"]], 50)
+    return out
+
+
+def architecture_md(projects, ins) -> str:
+    out = ["# Architecture & dependencies\n", "Cross-project view derived from import graphs, manifests, configuration and naming conventions. Heuristic, not runtime-verified.\n"]
+    out.append("## Architecture styles\n")
+    out += _tbl(["Project", "Detected styles", "Components", "Cycles"],
+                [[f"[{p['name']}](projects/{p['name']}.md)", "; ".join(ins["styles"].get(p["name"], [])) or "-",
+                  len(p.get("architecture", {}).get("components", {}).get("metrics", [])), len(p.get("architecture", {}).get("components", {}).get("cycles", []))]
+                 for p in sorted(projects, key=lambda p: p["name"])], 200)
+    sh = ins["shared_deps"]
+    if sh:
+        out.append("## Shared dependencies\n\nLibraries used by two or more projects. **Drift** marks different versions in use.\n")
+        out += _tbl(["Dependency", "Projects", "Versions", "Drift"],
+                    [[f"`{s['name']}`", len(s["projects"]), ", ".join(f"`{v}`" for v in s["versions"][:5]) or "-", "⚠" if s["drift"] else ""] for s in sh], 80)
+        drift = [s for s in sh if s["drift"]][:25]
+        if drift:
+            out.append("### Version drift detail\n")
+            for s in drift:
+                out.append(f"- `{s['name']}`: " + "; ".join(f"{k} → {', '.join(v)}" for k, v in sorted(s["projects"].items())))
+            out.append("")
+    if ins["externals"]:
+        out.append("## External systems matrix\n")
+        out += _tbl(["System", "Projects using it"], [[k, ", ".join(f"[{n}](projects/{n}.md)" for n in v)] for k, v in sorted(ins["externals"].items(), key=lambda kv: -len(kv[1]))], 60)
+    if ins["patterns"]:
+        out.append("## Design patterns across the portfolio\n")
+        out += _tbl(["Pattern", "Total", "Where"], [[k, sum(v.values()), ", ".join(f"{n} ({c})" for n, c in sorted(v.items(), key=lambda kv: -kv[1])[:5])]
+                                                    for k, v in sorted(ins["patterns"].items(), key=lambda kv: -sum(kv[1].values()))], 40)
+    if ins["context"]:
+        out.append("## Context map: projects sharing domain concepts\n\nPairs of projects that define the same entity/DTO/enum names, a hint of a shared or overlapping bounded context.\n")
+        L = ["flowchart LR"]
+        for c in ins["context"][:25]:
+            L.append(f'  {mid(c["a"])}["{c["a"]}"] ---|{c["shared"]}| {mid(c["b"])}["{c["b"]}"]')
+        out.append(fence("mermaid", "\n".join(L)))
+        out += _tbl(["Project A", "Project B", "Shared concepts"], [[c["a"], c["b"], c["shared"]] for c in ins["context"]])
+    return "\n".join(out) + "\n"
+
+
+def concept_graph_mermaid(ins, limit: int = 45) -> str:
+    edges = ins["concept_edges"]
+    if not edges:
+        return ""
+    deg = Counter()
+    for a, b, _ in edges:
+        deg[a] += 1
+        deg[b] += 1
+    keep = {n for n, _ in deg.most_common(limit)}
+    L = ["flowchart LR"]
+    for a, b, k in edges:
+        if a in keep and b in keep:
+            if k == "has":
+                L.append(f'  {mid(a)}["{a}"] --> {mid(b)}["{b}"]')
+            else:
+                L.append(f'  {mid(a)}["{a}"] -.->|extended by| {mid(b)}["{b}"]')
+    return "\n".join(L[:120])
+
+
+def domain_extra_md(projects, ins) -> str:
+    out = []
+    cg = concept_graph_mermaid(ins)
+    if cg:
+        out.append("\n## Concept map\n\nMost connected domain types across all projects: solid arrows are *has-a* (field types), dotted arrows inheritance.\n")
+        out.append(fence("mermaid", cg))
+    kw = ins["keywords"]
+    if any(kw.values()):
+        out.append("\n## Distinctive vocabulary per project\n\nTerms that are frequent in a project's documentation but rare elsewhere (tf-idf).\n")
+        out += _tbl(["Project", "Distinctive terms"], [[f"[{n}](projects/{n}.md)", ", ".join(w)] for n, w in sorted(kw.items()) if w], 100)
+    return "\n".join(out) + "\n"
+
+
+def glossary_extra_md(ins) -> str:
+    out = []
+    if ins["acronyms"]:
+        out.append("\n## Acronyms\n")
+        out += _tbl(["Acronym", "Meaning", "Seen in"], [[f"**{k}**", v["expansions"].most_common(1)[0][0], ", ".join(sorted(v["projects"])[:4])] for k, v in sorted(ins["acronyms"].items())], 300)
+    if ins["defined"]:
+        out.append("\n## Terms defined in documentation\n")
+        out += _tbl(["Term", "Definition", "Seen in"], [[f"**{k}**", v["definition"], ", ".join(sorted(v["projects"])[:3])] for k, v in sorted(ins["defined"].items(), key=lambda kv: kv[0].lower())], 400)
     return "\n".join(out) + "\n"
 
 
@@ -572,7 +786,7 @@ def nav_html(projects, prefix: str, current: str) -> str:
         cls = ' class="on"' if href == current else ""
         return f'<a{cls} href="{prefix}{href}">{html.escape(label)}</a>'
     parts = ['<div class="brand">🗺 Work Atlas</div>', '<input id="navq" type="search" placeholder="Search everything (press /)">', '<div id="sres"></div>', "<h2>Overview</h2>", a("index.html", "Home"), a("system.html", "System map"),
-             a("domain.html", "Domain"), a("glossary.html", "Glossary")]
+             a("architecture.html", "Architecture"), a("domain.html", "Domain"), a("glossary.html", "Glossary")]
     for k in KIND_LABEL:
         ps = [p for p in projects if p["kind"] == k]
         if ps:
@@ -612,13 +826,30 @@ def search_index(projects, terms) -> list:
                 idx.append(["symbol", s["name"], f"{n}: {s['doc'] or s['kind']}", u])
         for mo in p.get("modules", []):
             idx.append(["module", mo["name"], f"{n}: {mo['doc']}", u])
+        for d in p.get("dependencies", []):
+            if d["scope"] != "managed":
+                idx.append(["dependency", d["name"], f"{n} {d['version']} ({d['scope']})", u])
+        for c in p.get("config", []):
+            idx.append(["config", c["key"], f"{n} ({c['kind']})", u])
+        for e in p.get("externals", []):
+            idx.append(["system", e["system"], n, u])
+        for a in p.get("acronyms", []):
+            idx.append(["acronym", a["abbr"], a["expansion"], "glossary.html"])
+        for d in p.get("defined_terms", []):
+            idx.append(["definition", d["term"], d["definition"], "glossary.html"])
+        for d in p.get("decisions", []):
+            idx.append(["decision", d["title"], n, u])
+        for pt in p.get("patterns", []):
+            idx.append(["pattern", pt["pattern"], f"{n}: " + ", ".join(pt["examples"][:3]), u])
     for t, d in terms.items():
         idx.append(["term", t, ", ".join(d["projects"]), "domain.html"])
     return idx
 
 
-def render_all(projects, edges, terms, out: Path, has_video: bool) -> None:
+def render_all(projects, edges, terms, out: Path, has_video: bool, ins: dict | None = None) -> None:
     import json
+    from .deep import insights
+    ins = ins or insights(projects)
     (out / "assets").mkdir(parents=True, exist_ok=True)
     (out / "diagrams").mkdir(exist_ok=True)
     local = ensure_mermaid(out)
@@ -638,5 +869,6 @@ def render_all(projects, edges, terms, out: Path, has_video: bool) -> None:
         write_page(out, f"projects/{p['name']}.md", project_md(p, edges), p["name"], projects, local)
     write_page(out, "index.md", index_md(projects, edges, terms, has_video), "Home", projects, local)
     write_page(out, "system.md", system_md(projects, edges), "System map", projects, local)
-    write_page(out, "domain.md", domain_md(projects, terms), "Domain", projects, local)
-    write_page(out, "glossary.md", glossary_md(projects, terms), "Glossary", projects, local)
+    write_page(out, "domain.md", domain_md(projects, terms) + domain_extra_md(projects, ins), "Domain", projects, local)
+    write_page(out, "glossary.md", glossary_md(projects, terms) + glossary_extra_md(ins), "Glossary", projects, local)
+    write_page(out, "architecture.md", architecture_md(projects, ins), "Architecture", projects, local)

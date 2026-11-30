@@ -6,6 +6,7 @@ import re
 from collections import Counter, defaultdict
 from pathlib import Path
 
+from . import deep as D
 from .lisp import elisp_file, org_summary, release_headings, scheme_file
 SKIP_DIRS = {
     ".git", "node_modules", "target", "build", "dist", "out", ".idea", ".gradle", ".terraform",
@@ -337,6 +338,9 @@ def analyze_project(path: Path) -> dict:
     own: set[str] = set()
     tests = 0
     test_files: list[str] = []
+    hooks = 0
+    module_edges: list[tuple[str, str]] = []
+    file_imports: list[tuple[str, list[str]]] = []
     for rel, t in texts:
         res = scheme_file(rel, t) if rel.endswith(".scm") else elisp_file(rel, t) if rel.endswith(".el") else None
         if not res:
@@ -354,6 +358,13 @@ def analyze_project(path: Path) -> dict:
         classes += res["records"]
         imports.update(res["imports"])
         own.update(res["own"])
+        hooks += res["hooks"]
+        if res["own"]:
+            file_imports.append((res["own"][0], res["import_names"]))
+    for node, imps in file_imports:
+        for imp in set(imps):
+            if imp in own and imp != node:
+                module_edges.append((node, imp))
     own_roots = {o.split()[0] for o in own}
     uses = [(k, n) for k, n in imports.most_common() if k.split()[0] not in own_roots and k not in own][:15]
     if uses:
@@ -444,6 +455,30 @@ def analyze_project(path: Path) -> dict:
     if "terraform" not in tags and "helm" in tags and not tags & {"kotlin", "java", "node", "python"}:
         tags.add("helm-only")
 
+    # ---- deep analysis: dependencies, architecture, patterns, integrations, delivery, language ----
+    jd = D.jvm_details(path, files, classes) if tags & {"kotlin", "java"} else {"imports": [], "produced": [], "consumed": [], "stereotypes": {}}
+    dependencies = []
+    for rel, t in texts:
+        if rel.rsplit("/", 1)[-1] in ("pom.xml", "package.json", "requirements.txt", "manifest.scm", "elpaca-lock.eld", "flake.nix", "channels.scm") \
+                or rel.rsplit("/", 1)[-1].startswith("build.gradle"):
+            dependencies += D.parse_deps(rel, t)
+    seen_dep, uniq_deps = set(), []
+    for d in dependencies:
+        k = (d["name"], d["version"], d["scope"])
+        if k not in seen_dep:
+            seen_dep.add(k)
+            uniq_deps.append(d)
+    cfg_texts = [(r, t) for r, t in texts if (r.endswith((".yml", ".yaml", ".properties", ".toml", ".tf", ".gradle", ".kts", ".xml")) or "Dockerfile" in r)
+                 and not r.endswith(("catalog-info.yaml", "mkdocs.yml")) and "catalog" not in r and "suppress" not in r and not r.startswith((".agents", ".claude", ".github/ISSUE", "docs/"))]
+    externals = D.external_systems([d["name"] for d in uniq_deps], cfg_texts)
+    all_dirs = {part.lower() for k in pkg_dirs for part in k.split("/")} | {d.lower() for d in dirs}
+    p_info = {"layer_counts": dict(layer_counts), "topics": sorted(topics), "endpoints": uniq_ep, "classes": classes, "tags": sorted(tags),
+              "kind": detect_kind(name, tags, dict(lang_files)), "modules": modules}
+    comps = D.component_graph(root_pkg, jd["imports"], module_edges)
+    architecture = {"styles": D.architecture_styles(p_info, all_dirs), "components": comps, "stereotypes": jd["stereotypes"]}
+    patterns = D.design_patterns(classes, symbols, hooks)
+    glossary = D.glossary_terms(texts)
+
     return {
         "name": name, "path": str(path), "kind": detect_kind(name, tags, dict(lang_files)), "tags": sorted(tags),
         "languages": dict(lang_loc.most_common()), "language_files": dict(lang_files),
@@ -452,6 +487,10 @@ def analyze_project(path: Path) -> dict:
         "endpoints": uniq_ep, "topics": sorted(topics), "collections": sorted(collections),
         "notable_deps": notable, "dirs": dirs, "manifests": manifests,
         "modules": modules, "symbols": symbols[:800], "tests": tests, "test_files": test_files[:30],
+        "dependencies": uniq_deps[:400], "externals": externals, "hosts": D.outbound_hosts(texts), "config": D.env_and_config(texts),
+        "architecture": architecture, "patterns": patterns, "runtime": D.runtime_info(texts), "decisions": D.decisions(texts),
+        "acronyms": glossary["acronyms"], "defined_terms": glossary["defined"], "keywords": D.keyword_counts(texts),
+        "topics_produced": jd["produced"], "topics_consumed": jd["consumed"],
         "org_notes": org_notes[:60], "org_note_count": len(org_notes), "org_open": org_open, "todos": todos,
         "_texts": texts,
     }

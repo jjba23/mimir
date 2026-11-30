@@ -100,7 +100,7 @@ def comment_before(text: str, pos: int) -> str:
 
 # ------------------------------------------------------------------ Scheme
 def scheme_file(rel: str, text: str) -> dict:
-    res = {"modules": [], "symbols": [], "records": [], "imports": Counter(), "tests": 0, "own": []}
+    res = {"modules": [], "symbols": [], "records": [], "imports": Counter(), "tests": 0, "own": [], "import_names": [], "hooks": 0}
     exports: set[str] = set()
     for mm in re.finditer(r"^\(define-module\s+", text, re.M):
         form = text[mm.start(): form_end(text, mm.start())]
@@ -109,13 +109,16 @@ def scheme_file(rel: str, text: str) -> dict:
         res["own"].append(name)
         for sec in re.finditer(r"#:(export|re-export)\s*(\([^#]*?\))(?=\s*(?:#:|\)$))", form, re.S):
             exports.update(re.findall(NAME_CHARS, sec.group(2).strip("()")))
-        for u in re.finditer(r"#:use-module\s+(\([^()]+\))", form):
-            res["imports"][" ".join(u.group(1).strip("()").split()[:2])] += 1
+        for u in re.finditer(r"#:use-module\s+\(?\s*(\([^()]+\))", form):
+            nm = " ".join(u.group(1).strip("()").split())
+            res["imports"][" ".join(nm.split()[:2])] += 1
+            res["import_names"].append(nm)
         res["modules"].append({"name": name, "path": rel, "doc": comment_before(text, mm.start()), "exports": 0})
     for um in re.finditer(r"^\(use-modules\s", text, re.M):
         form = text[um.start(): form_end(text, um.start())]
         for u in re.finditer(r"\(([\w\-/ .!?*<>=]+)\)", form[12:]):
             res["imports"][" ".join(u.group(1).split()[:2])] += 1
+            res["import_names"].append(" ".join(u.group(1).split()))
     for m in SCM_DEF.finditer(text):
         kw, name = m.group(1), m.group(2)
         form = text[m.start(): form_end(text, m.start())]
@@ -147,7 +150,7 @@ def scheme_file(rel: str, text: str) -> dict:
 
 # ------------------------------------------------------------------ Emacs Lisp
 def elisp_file(rel: str, text: str) -> dict:
-    res = {"modules": [], "symbols": [], "records": [], "imports": Counter(), "tests": 0, "own": []}
+    res = {"modules": [], "symbols": [], "records": [], "imports": Counter(), "tests": 0, "own": [], "import_names": [], "hooks": 0}
     hm = re.match(r"\s*;;;\s*([^\s]+\.el)\s*---\s*(.*?)(?:\s+-\*-.*)?$", text, re.M)
     feats = re.findall(r"^\(provide\s+'([^\s)]+)", text, re.M)
     base = rel.rsplit("/", 1)[-1]
@@ -155,6 +158,8 @@ def elisp_file(rel: str, text: str) -> dict:
     res["modules"].append({"name": feats[0] if feats else base, "path": rel, "doc": hm.group(2).strip() if hm else "", "exports": 0})
     for r in re.finditer(r"^\s*\((?:require|use-package)\s+'?([\w\-+/.]+)", text, re.M):
         res["imports"][r.group(1)] += 1
+        res["import_names"].append(r.group(1))
+    res["hooks"] = len(re.findall(r"\((?:add-hook|advice-add)\b", text))
     for m in EL_DEF.finditer(text):
         kw, name = m.group(1), m.group(2)
         form = text[m.start(): form_end(text, m.start())]
