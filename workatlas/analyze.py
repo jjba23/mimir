@@ -496,26 +496,35 @@ def analyze_project(path: Path) -> dict:
     }
 
 
+def link_one(p: dict, names: list[str]) -> list[dict]:
+    """Outgoing project references of p: one combined regex pass per file instead of one per (file, project) pair."""
+    others = sorted((n for n in names if n != p["name"]), key=len, reverse=True)
+    if not others:
+        return []
+    rx = re.compile(r"(?<![\w-])(" + "|".join(re.escape(n) for n in others) + r")(?![\w-])")
+    hits: dict[str, Counter] = defaultdict(Counter)
+    for rel, t in p["_texts"]:
+        for m in rx.finditer(t):
+            hits[m.group(1)][rel] += 1
+    edges = []
+    for other, c in hits.items():
+        edges.append({"from": p["name"], "to": other, "weight": sum(c.values()), "evidence": [r for r, _ in c.most_common(3)]})
+    return sorted(edges, key=lambda e: e["to"])
+
+
+def analyze_linked(path: Path, names: list[str]) -> dict:
+    """Worker entry point: analyze one project and resolve its outgoing references, dropping the bulky texts."""
+    p = analyze_project(path)
+    p["_edges"] = link_one(p, names)
+    p.pop("_texts", None)
+    return p
+
+
 def link_projects(projects: list[dict]) -> list[dict]:
     names = [p["name"] for p in projects]
     edges = []
     for p in projects:
-        blob = defaultdict(str)
-        for rel, t in p["_texts"]:
-            blob[rel] = t
-        for other in names:
-            if other == p["name"]:
-                continue
-            pat = re.compile(r"(?<![\w-])" + re.escape(other) + r"(?![\w-])")
-            hits = []
-            for rel, t in blob.items():
-                n = len(pat.findall(t))
-                if n:
-                    hits.append((rel, n))
-            if hits:
-                hits.sort(key=lambda h: -h[1])
-                edges.append({"from": p["name"], "to": other, "weight": sum(n for _, n in hits),
-                              "evidence": [h[0] for h in hits[:3]]})
+        edges += p["_edges"] if "_edges" in p else link_one(p, names)
     return edges
 
 

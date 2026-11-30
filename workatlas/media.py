@@ -35,7 +35,7 @@ def available() -> bool:
 def shot(chrome: str, html_text: str, png: Path, tmp: Path) -> None:
     f = tmp / (png.stem + ".html")
     f.write_text(html_text)
-    subprocess.run([chrome, "--headless=new", "--disable-gpu", "--hide-scrollbars", "--window-size=1280,720",
+    subprocess.run([chrome, "--headless=new", "--disable-gpu", "--hide-scrollbars", "--window-size=1280,720", f"--user-data-dir={tmp / 'profile'}",
                     f"--screenshot={png}", f.as_uri()], capture_output=True, timeout=60)
 
 
@@ -94,14 +94,13 @@ def overview_slides(projects, edges, terms) -> list[tuple[str, float]]:
     ]
 
 
-def render_videos(projects, edges, terms, out: Path) -> int:
+def render_videos(projects, edges, terms, out: Path, jobs: int = 4) -> int:
     chrome = find_chrome()
     if not available():
         return 0
-    n = 0
-    if make_video(overview_slides(projects, edges, terms), out / "videos" / "overview.mp4", chrome):
-        n += 1
-    for p in projects:
-        if make_video(project_slides(p), out / "videos" / f"{p['name']}.mp4", chrome):
-            n += 1
-    return n
+    from concurrent.futures import ThreadPoolExecutor
+    tasks = [(overview_slides(projects, edges, terms), out / "videos" / "overview.mp4")]
+    tasks += [(project_slides(p), out / "videos" / f"{p['name']}.mp4") for p in projects]
+    # each task is a series of Chrome/ffmpeg subprocesses, so threads parallelise well; Chrome is heavy, so cap the pool
+    with ThreadPoolExecutor(max_workers=max(1, min(jobs, 4))) as ex:
+        return sum(ex.map(lambda t: bool(make_video(t[0], t[1], chrome)), tasks))

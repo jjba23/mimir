@@ -36,13 +36,20 @@ Pure Python standard library. External tools: `pandoc` (required), Google Chrome
 cd ~/Hacking/work-atlas
 python3 -m workatlas                 # everything in ~/Work
 python3 -m workatlas --no-video      # fast
+python3 -m workatlas -j 4            # limit parallel workers
 python3 -m workatlas --source ~/Work ~/Hacking          # several roots in one atlas
 python3 -m workatlas --source ~/Hacking --out ~/Documents/work-atlas-hacking
 python3 -m workatlas --only ah-mdm-sourcing-ctms-request-handler --no-video
 open ~/Documents/work-atlas/index.html
 ```
 
-A partial run (`--only`, or a different `--source`) rewrites the index, sidebar and system map for just those projects, so use a separate `--out` if you want to keep a full atlas.
+A partial run (`--only`, or a different `--source`) rewrites the whole output for just those projects, so use a separate `--out` if you want to keep a full atlas.
+
+**The output directory is wiped at the start of every run**, so stale pages never survive. As a safeguard, a non-empty directory is only wiped if it looks like a previous atlas (it has a `.work-atlas` marker, or `index.html` plus `assets/`); the run refuses to wipe your home directory, the current directory, a source directory or any directory containing one.
+
+## Performance
+
+Projects are analyzed in parallel processes (`-j N`, default = CPU count; `-j 1` for serial, which gives identical output), project references are resolved with one combined regex pass per file, HTML pages are converted by `pandoc` in parallel threads, and videos are rendered up to 4 at a time. A full `--no-video` run over ~40 projects takes a few seconds; the run prints per-phase timings. A project that fails to analyze is reported and skipped instead of aborting the run.
 
 ## Limits
 

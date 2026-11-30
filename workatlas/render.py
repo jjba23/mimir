@@ -846,8 +846,9 @@ def search_index(projects, terms) -> list:
     return idx
 
 
-def render_all(projects, edges, terms, out: Path, has_video: bool, ins: dict | None = None) -> None:
+def render_all(projects, edges, terms, out: Path, has_video: bool, ins: dict | None = None, jobs: int = 4) -> None:
     import json
+    pages: list[tuple[str, str, str]] = []
     from .deep import insights
     ins = ins or insights(projects)
     (out / "assets").mkdir(parents=True, exist_ok=True)
@@ -866,9 +867,13 @@ def render_all(projects, edges, terms, out: Path, has_video: bool, ins: dict | N
             body = fn(p)
             if body:
                 (out / "diagrams" / f"{p['name']}-{kind}.mmd").write_text(body + "\n")
-        write_page(out, f"projects/{p['name']}.md", project_md(p, edges), p["name"], projects, local)
-    write_page(out, "index.md", index_md(projects, edges, terms, has_video), "Home", projects, local)
-    write_page(out, "system.md", system_md(projects, edges), "System map", projects, local)
-    write_page(out, "domain.md", domain_md(projects, terms) + domain_extra_md(projects, ins), "Domain", projects, local)
-    write_page(out, "glossary.md", glossary_md(projects, terms) + glossary_extra_md(ins), "Glossary", projects, local)
-    write_page(out, "architecture.md", architecture_md(projects, ins), "Architecture", projects, local)
+        pages.append((f"projects/{p['name']}.md", project_md(p, edges), p["name"]))
+    pages.append(("index.md", index_md(projects, edges, terms, has_video), "Home"))
+    pages.append(("system.md", system_md(projects, edges), "System map"))
+    pages.append(("domain.md", domain_md(projects, terms) + domain_extra_md(projects, ins), "Domain"))
+    pages.append(("glossary.md", glossary_md(projects, terms) + glossary_extra_md(ins), "Glossary"))
+    pages.append(("architecture.md", architecture_md(projects, ins), "Architecture"))
+    # pandoc runs as a subprocess per page, so threads give a real speed-up; the system map SVG must exist first (inlined into pages)
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(max_workers=max(1, jobs)) as ex:
+        list(ex.map(lambda a: write_page(out, a[0], a[1], a[2], projects, local), pages))
