@@ -167,6 +167,66 @@ pub fn bump(m: &mut BTreeMap<String, usize>, key: &str, by: usize) {
     *m.entry(key.to_string()).or_insert(0) += by;
 }
 
+/// Whether `definition` reads like an explanation rather than prose that continues a sentence.
+///
+/// Definitions are extracted by patterns that also match ordinary sentences ("Markdown is converted in-process",
+/// "Changes are listed per release"). Those start with a finite verb, a participle or an adverb; an explanation
+/// starts with an article or a noun ("A demand for payment", "The record of ...", "collection of items").
+#[must_use]
+pub fn looks_like_explanation(definition: &str) -> bool {
+    let first = definition
+        .split_whitespace()
+        .next()
+        .unwrap_or("")
+        .to_lowercase();
+    if first.is_empty() || first.ends_with("ed") || first.ends_with("ing") {
+        return false;
+    }
+    !matches!(
+        first.as_str(),
+        "is" | "are"
+            | "was"
+            | "were"
+            | "has"
+            | "have"
+            | "had"
+            | "can"
+            | "will"
+            | "would"
+            | "should"
+            | "may"
+            | "might"
+            | "must"
+            | "in"
+            | "on"
+            | "for"
+            | "with"
+            | "from"
+            | "to"
+            | "by"
+            | "when"
+            | "while"
+            | "if"
+            | "after"
+            | "before"
+            | "heuristic"
+            | "static"
+            | "optional"
+            | "required"
+            | "available"
+            | "possible"
+            | "parallel"
+            | "different"
+            | "same"
+            | "only"
+            | "not"
+            | "no"
+            | "very"
+            | "more"
+            | "less"
+    )
+}
+
 /// First sentence of the KDoc/Javadoc comment directly above the declaration at byte offset `pos`
 /// (annotation lines between the comment and the declaration are skipped).
 pub fn kdoc_before(text: &str, pos: usize) -> String {
@@ -218,6 +278,26 @@ mod tests {
     fn class_regex_captures_modifiers_keyword_and_name() {
         let c = CLASS_RE.captures("  data class Foo(val a: Int)").unwrap();
         assert_eq!((c[1].trim(), &c[2], &c[3]), ("data", "class", "Foo"));
+    }
+
+    #[test]
+    fn explanations_start_with_a_noun_not_a_verb() {
+        assert!(looks_like_explanation(
+            "A demand for payment issued to a customer."
+        ));
+        assert!(looks_like_explanation(
+            "The append-only record of payments."
+        ));
+        assert!(looks_like_explanation("collection of items to buy"));
+        assert!(!looks_like_explanation(
+            "listed per release, and within each release"
+        ));
+        assert!(!looks_like_explanation("converted in-process"));
+        assert!(!looks_like_explanation("analysed in parallel processes"));
+        assert!(!looks_like_explanation(
+            "heuristic and static: regular expressions"
+        ));
+        assert!(!looks_like_explanation("are written by the generator"));
     }
 
     #[test]

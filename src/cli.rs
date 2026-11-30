@@ -15,7 +15,7 @@ use clap::Parser;
 use rayon::prelude::*;
 
 use crate::model::{Edge, Project};
-use crate::{analyze, deep, html, media, render};
+use crate::{analyze, deep, html, llm, media, render};
 
 /// Marker file that identifies a directory as a previous atlas output (safe to wipe).
 pub const MARKER: &str = ".mimir";
@@ -43,6 +43,9 @@ pub struct Cli {
     /// Analyze only these project directory names
     #[arg(long, num_args = 0.., value_name = "NAME")]
     pub only: Vec<String>,
+    /// Ask an OpenAI-compatible model to explain domain terms (needs `MIMIR_LLM_URL`)
+    #[arg(long)]
+    pub llm: bool,
     /// Parallel workers (default: CPU count)
     #[arg(short = 'j', long, value_name = "N")]
     pub jobs: Option<usize>,
@@ -309,9 +312,11 @@ pub fn run<I: IntoIterator<Item = OsString>>(args: I) -> Result<u8> {
         }
     }
     let t2 = Instant::now();
-    let insights = deep::insights(&projects);
+    let mut insights = deep::insights(&projects);
+    let offline = cli.offline || html::offline();
+    insights.llm = llm::enrich(&projects, &terms, cli.llm, offline);
     let site = render::build_site(&projects, &edges, &terms, &insights, nvid > 0);
-    html::write_site_opts(&out, &site, &projects, jobs, cli.offline || html::offline())?;
+    html::write_site_opts(&out, &site, &projects, jobs, offline)?;
     let t3 = Instant::now();
     println!(
         "done: {} projects, {} relations, {nvid} videos -> {}/index.html (analyze {:.1}s, video {:.1}s, render {:.1}s, {jobs} workers)",

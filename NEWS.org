@@ -4,6 +4,51 @@
 All notable changes to Mimir.  Changes are listed per release, and within
 each release under what was added, changed or verified.
 
+* v0.7.0 (2026-11-30)
+
+*** Added
+
+- *Rust scanner.*  A Cargo package or workspace is read as data: package
+  metadata, features, =lib=/=bin= targets, workspace members, and dependencies
+  with their scope (runtime, dev, build, workspace, path and workspace
+  inheritance).  Rust sources are parsed for structs, enums, traits, unions and
+  type aliases with their =///= docs, fields, variants, =impl= methods and trait
+  implementations, modules and =use= imports, tests, derives, unsafe and async.
+  Rust projects now report dependencies, notable crates, component edges and
+  domain concepts like any other project.
+
+- *Markdown and Org scanner.*  Front matter and =#+KEYWORDS=, headings and
+  summaries, fenced/source blocks by language, diagram blocks (Mermaid, PlantUML,
+  Graphviz), tables, checkboxes and TODO states (including custom =#+TODO:=
+  keywords), internal and external links, Org property drawers and tags,
+  definition lists and glossary sections.  Definitions found in the docs feed the
+  glossary, and every project page has a *Documentation* section.
+
+- *Terminology explanations.*  Definitions are read from prose and glossary
+  sections -- bold or backticked terms, definition lists, "X is/means/refers to
+  Y" sentences, expansion/abbreviation pairs and glossary tables -- and shown
+  next to the concept or acronym they explain, with the file that states them.
+  The Domain page states what the words mean instead of listing bare class
+  names.
+
+- *Optional model-assisted notes.*  =--llm= asks an OpenAI-compatible chat
+  endpoint (=MIMIR_LLM_URL=, =MIMIR_LLM_MODEL=, =MIMIR_LLM_API_KEY=) to explain
+  the most prominent terms from the evidence the static analysis already found
+  (class names, doc sentences, definitions -- never source files).  Off by
+  default, cached under =~/.cache/mimir/llm=, labelled on the pages as model
+  output, disabled by =--offline=, and never fatal: an unreachable endpoint is a
+  warning and the run continues.
+
+*** Changed
+
+- Domain concepts include Rust structs/enums/records and JVM types whose layer is
+  decided by annotations (=@Entity=, =@Document=, =@Service=, =@Repository=, ...)
+  rather than only by class names and paths.
+- Documentation word counts strip Markdown/Org markup, front matter, property
+  drawers and code blocks, and definitions that are really sentences continuing
+  the prose ("Markdown is converted ...") are no longer treated as glossary
+  entries.
+
 * v0.6.0 (2026-11-30)
 
 *** Changed

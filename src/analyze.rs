@@ -20,12 +20,14 @@ use rayon::prelude::*;
 use regex::Regex;
 
 use crate::deep;
+use crate::docs;
 use crate::lisp;
 use crate::model::{
-    ArchInput, Architecture, ClassInfo, ConfigKey, Decision, Dependency, Edge, Endpoint, External,
-    Glossary, JvmDetails, LispFile, Meta, Module, OrgNote, Project, Runtime, Symbol, TermStat,
-    Terms, Todo,
+    ArchInput, Architecture, ClassInfo, ConfigKey, Decision, DefinedTerm, Dependency, DocsSummary,
+    Edge, Endpoint, External, Glossary, JvmDetails, LispFile, Meta, Module, OrgNote, Project,
+    Runtime, Symbol, TermStat, Terms, Todo,
 };
+use crate::rust;
 use crate::textutil::{self, CLASS_RE, MAX_FILE, first, kdoc_before, line_of, prefix, re, squash};
 
 /// File suffix -> language name.
@@ -224,6 +226,29 @@ pub const NOTABLE_DEPS: &[(&str, &str)] = &[
     ("postgres", "PostgreSQL"),
     ("oracle", "Oracle"),
     ("resilience4j", "Resilience4j"),
+    ("tokio", "Tokio"),
+    ("axum", "Axum"),
+    ("actix-web", "Actix Web"),
+    ("rocket", "Rocket"),
+    ("warp", "Warp"),
+    ("serde", "Serde"),
+    ("clap", "Clap"),
+    ("thiserror", "thiserror"),
+    ("reqwest", "Reqwest"),
+    ("sqlx", "SQLx"),
+    ("diesel", "Diesel"),
+    ("sea-orm", "SeaORM"),
+    ("rayon", "Rayon"),
+    ("tracing", "Tracing"),
+    ("tower", "Tower"),
+    ("hyper", "Hyper"),
+    ("tonic", "Tonic (gRPC)"),
+    ("uuid", "uuid"),
+    ("chrono", "Chrono"),
+    ("polars", "Polars"),
+    ("arrow", "Apache Arrow"),
+    ("criterion", "Criterion"),
+    ("proptest", "proptest"),
 ];
 
 /// Class-name suffixes that decide the architectural layer, checked in order.
@@ -511,7 +536,7 @@ pub fn detect_kind(
     } else if low.contains("maven-plugin") || low.contains("template") || low.contains("workflows")
     {
         "tooling"
-    } else if has(&["kotlin", "java", "node", "python"]) {
+    } else if has(&["kotlin", "java", "node", "python", "rust"]) {
         "app"
     } else {
         "other"
@@ -769,6 +794,16 @@ fn extract_build_meta(texts: &[(String, String)], meta: &mut Meta) -> BTreeSet<S
             {
                 meta.description = Some(d[1].to_string());
             }
+        } else if rel.ends_with("Cargo.toml") {
+            let info = rust::cargo_manifest(rel, t);
+            deps.extend(info.deps.into_iter().map(|d| d.name));
+            if meta.artifact.as_deref().is_none_or(str::is_empty) && !info.package.is_empty() {
+                meta.artifact = Some(info.package);
+            }
+            if meta.description.as_deref().is_none_or(str::is_empty) && !info.description.is_empty()
+            {
+                meta.description = Some(info.description);
+            }
         }
     }
     if meta.description.as_deref().is_none_or(str::is_empty) {
@@ -880,6 +915,77 @@ impl LispAgg {
     }
 }
 
+/// Aggregated results of the per-file Rust scanner.
+#[derive(Debug, Default)]
+struct RustAgg {
+    modules: Vec<Module>,
+    symbols: Vec<Symbol>,
+    classes: Vec<ClassInfo>,
+    imports: Counter,
+    own: BTreeSet<String>,
+    file_imports: Vec<(String, Vec<String>)>,
+    tests: usize,
+    test_files: Vec<String>,
+}
+
+impl RustAgg {
+    /// Merge one file's facts.
+    fn absorb(&mut self, rel: &str, f: rust::RustFile) {
+        self.tests += f.tests;
+        if f.is_test {
+            self.test_files.push(rel.to_string());
+            return;
+        }
+        self.modules.extend(f.modules);
+        self.symbols.extend(f.symbols);
+        self.classes.extend(f.classes);
+        self.own.insert(f.own.clone());
+        for (k, n) in &f.imports {
+            self.imports.add(k, *n);
+        }
+        let imported: Vec<String> = f
+            .import_paths
+            .iter()
+            .map(|p| import_root(p))
+            .filter(|p| !p.is_empty())
+            .collect();
+        self.file_imports.push((f.own, imported));
+    }
+
+    /// `(importer, imported)` pairs between modules defined in this project.
+    fn module_edges(&self) -> Vec<(String, String)> {
+        let mut edges = Vec::new();
+        for (node, imps) in &self.file_imports {
+            let unique: BTreeSet<&String> = imps.iter().collect();
+            edges.extend(
+                unique
+                    .into_iter()
+                    .filter(|i| self.own.contains(*i) && *i != node)
+                    .map(|i| (node.clone(), i.clone())),
+            );
+        }
+        edges
+    }
+
+    /// The most used external crates (max 15).
+    fn uses(&self) -> Vec<String> {
+        self.imports
+            .most_common()
+            .into_iter()
+            .map(|(k, _)| k)
+            .take(15)
+            .collect()
+    }
+}
+
+/// First module segment of a normalized `use` path.
+fn import_root(path: &str) -> String {
+    let p = path.strip_prefix("crate::").unwrap_or(path);
+    let p = p.strip_prefix("self::").unwrap_or(p);
+    let p = p.strip_prefix("super::").unwrap_or(p);
+    p.split("::").next().unwrap_or("").to_string()
+}
+
 /// Percentage of public symbols that carry a docstring (rounded half to even), `None` without public symbols.
 fn documented_pct(symbols: &[Symbol]) -> Option<u32> {
     let public = symbols.iter().filter(|s| s.public).count();
@@ -891,6 +997,59 @@ fn documented_pct(symbols: &[Symbol]) -> Option<u32> {
         .filter(|s| s.public && !s.doc.is_empty())
         .count();
     Some((100.0 * documented as f64 / public as f64).round_ties_even() as u32)
+}
+
+/// Aggregate the documentation facts of all text files, and the definitions their prose states.
+fn collect_docs(texts: &[(String, String)]) -> (DocsSummary, Vec<DefinedTerm>) {
+    let mut summary = DocsSummary::default();
+    let mut keywords: BTreeSet<String> = BTreeSet::new();
+    let mut definitions: Vec<DefinedTerm> = Vec::new();
+    for (rel, t) in texts {
+        let Some(f) = docs::doc_file(rel, t) else {
+            continue;
+        };
+        summary.files += 1;
+        match f.format {
+            "markdown" => summary.markdown += 1,
+            "org" => summary.org += 1,
+            _ => {}
+        }
+        summary.headings += f.headings.len();
+        for (lang, n) in f.code_blocks {
+            *summary.code_blocks.entry(lang).or_insert(0) += n;
+        }
+        for (lang, n) in f.diagrams {
+            *summary.diagrams.entry(lang).or_insert(0) += n;
+        }
+        summary.tables += f.tables;
+        summary.tasks_open += f.tasks_open;
+        summary.tasks_done += f.tasks_done;
+        summary.links_internal += f.links_internal;
+        summary.links_external += f.links_external;
+        for (k, v) in f.front_matter {
+            summary.front_matter.entry(k).or_insert(v);
+        }
+        keywords.extend(f.keywords);
+        merge_definitions(&mut definitions, f.definitions);
+    }
+    summary.keywords = keywords.into_iter().collect();
+    definitions.sort_by_key(|d| d.term.to_lowercase());
+    definitions.truncate(160);
+    (summary, definitions)
+}
+
+/// Merge definitions by term, preferring the most explanatory wording.
+fn merge_definitions(base: &mut Vec<DefinedTerm>, extra: Vec<DefinedTerm>) {
+    for d in extra {
+        let low = d.term.to_lowercase();
+        if let Some(existing) = base.iter_mut().find(|e| e.term.to_lowercase() == low) {
+            if d.definition.chars().count() > existing.definition.chars().count() + 10 {
+                *existing = d;
+            }
+        } else {
+            base.push(d);
+        }
+    }
 }
 
 /// One note per Org file (except the README): title and open/done TODO counts, most open first.
@@ -1020,6 +1179,7 @@ struct Scan {
     manifests: Vec<String>,
     meta: Meta,
     pkg_dirs: Counter,
+    rust: RustAgg,
 }
 
 /// Manifest/infra tags of a file by its base name and suffix (and `rel` for workflows).
@@ -1037,6 +1197,7 @@ fn tag_file(
     match base {
         "pom.xml" => manifest("maven", tags),
         "build.gradle" | "build.gradle.kts" => manifest("gradle", tags),
+        "Cargo.toml" => manifest("cargo", tags),
         "package.json" => manifest("node", tags),
         "pyproject.toml" | "requirements.txt" | "setup.py" => manifest("python", tags),
         "Dockerfile" => manifest("docker", tags),
@@ -1053,6 +1214,7 @@ fn tag_file(
     match sfx {
         ".kt" => insert_tag(tags, "kotlin"),
         ".java" => insert_tag(tags, "java"),
+        ".rs" => insert_tag(tags, "rust"),
         ".el" => insert_tag(tags, "emacs"),
         ".scm" => insert_tag(tags, "guile"),
         ".nix" => insert_tag(tags, "nix"),
@@ -1076,7 +1238,7 @@ fn is_text_file(base: &str, sfx: &str) -> bool {
 /// Number of files processed in parallel before their results are folded (bounds peak memory).
 const SCAN_CHUNK: usize = 256;
 
-/// Facts extracted from one Kotlin/Java source file (pure, so it can be computed in parallel).
+/// Facts extracted from one Kotlin/Java/Rust source file (pure, so it can be computed in parallel).
 #[derive(Debug, Default)]
 struct SourceFacts {
     pkg: Option<String>,
@@ -1084,6 +1246,7 @@ struct SourceFacts {
     endpoints: Vec<Endpoint>,
     topics: BTreeSet<String>,
     collections: BTreeSet<String>,
+    rust: Option<rust::RustFile>,
 }
 
 impl SourceFacts {
@@ -1102,6 +1265,9 @@ impl SourceFacts {
             &mut facts.topics,
             &mut facts.collections,
         );
+        if rel.ends_with(".rs") {
+            facts.rust = Some(rust::rust_file(rel, text));
+        }
         facts
     }
 }
@@ -1152,7 +1318,7 @@ fn scan_file(root: &Path, path: &Path, text_room: bool) -> FileFacts {
     let lang = language_of(sfx);
     let wants_loc = lang.is_some_and(|l| counts_loc(l, sfx));
     let wants_text = is_text_file(&base, sfx) && text_room;
-    let wants_src = matches!(sfx, ".kt" | ".java");
+    let wants_src = matches!(sfx, ".kt" | ".java" | ".rs");
     let is_catalog = base == "catalog-info.yaml";
     let mut facts = FileFacts::default();
     if wants_loc || wants_text || wants_src || is_catalog {
@@ -1243,6 +1409,9 @@ impl Scan {
             self.endpoints.extend(src.endpoints);
             self.topics.extend(src.topics);
             self.collections.extend(src.collections);
+            if let Some(rf) = src.rust {
+                self.rust.absorb(&f.rel, rf);
+            }
         }
         if let Some(text) = f.text
             && self.texts.len() < MAX_TEXT_FILES
@@ -1277,6 +1446,7 @@ fn is_dependency_manifest(rel: &str) -> bool {
     matches!(
         base,
         "pom.xml"
+            | "Cargo.toml"
             | "package.json"
             | "requirements.txt"
             | "manifest.scm"
@@ -1450,21 +1620,41 @@ pub fn analyze_project(path: &Path) -> Project {
         manifests,
         mut meta,
         pkg_dirs,
+        rust: rust_agg,
     } = Scan::run(path, &files);
+    let rust_edges = rust_agg.module_edges();
+    let rust_uses = rust_agg.uses();
+    classes.extend(rust_agg.classes);
 
     extract_doc_meta(&texts, &name, &mut meta);
     let deps = extract_build_meta(&texts, &mut meta);
     let notable = notable_deps(&deps);
+    let (docs_summary, doc_definitions) = collect_docs(&texts);
 
     let lisp_agg = collect_lisp(&texts, &mut classes);
-    let module_edges = lisp_agg.module_edges();
-    let uses = lisp_agg.uses();
+    let mut module_edges = lisp_agg.module_edges();
+    module_edges.extend(rust_edges);
+    let mut uses = lisp_agg.uses();
+    uses.extend(rust_uses);
+    uses.sort();
+    uses.dedup();
+    uses.truncate(15);
     if !uses.is_empty() {
         meta.uses = uses;
     }
-    if tags.contains("guile") || tags.contains("emacs") {
-        meta.documented_pct = documented_pct(&lisp_agg.symbols);
+    let hooks = lisp_agg.hooks;
+    let mut modules = lisp_agg.modules;
+    modules.extend(rust_agg.modules);
+    let mut symbols = lisp_agg.symbols;
+    symbols.extend(rust_agg.symbols);
+    symbols.truncate(800);
+    if symbols.iter().any(|s| s.public) {
+        meta.documented_pct = documented_pct(&symbols);
     }
+    let tests = lisp_agg.tests + rust_agg.tests;
+    let mut test_files = lisp_agg.test_files;
+    test_files.extend(rust_agg.test_files);
+    test_files.truncate(30);
     let mut org_notes = org_notes(&texts);
     let org_note_count = org_notes.len();
     let org_open = org_notes.iter().map(|n| n.open).sum();
@@ -1476,10 +1666,9 @@ pub fn analyze_project(path: &Path) -> Project {
     collect_api_and_topics(&texts, &mut endpoints, &mut topics, &mut meta);
 
     let (root_pkg, sub) = root_package(&pkg_dirs);
-    let layer_counts = count_layers(&classes);
     let endpoints = dedup_endpoints(endpoints);
     let dirs = visible_dirs(path);
-    let has_lang_tag = ["kotlin", "java", "node", "python"]
+    let has_lang_tag = ["kotlin", "java", "node", "python", "rust"]
         .iter()
         .any(|t| tags.contains(*t));
     if !tags.contains("terraform") && tags.contains("helm") && !has_lang_tag {
@@ -1491,6 +1680,7 @@ pub fn analyze_project(path: &Path) -> Project {
     } else {
         JvmDetails::default()
     };
+    let layer_counts = count_layers(&classes);
     let mut dependencies = collect_dependencies(&texts);
     let externals = external_systems_of(&texts, &dependencies);
     dependencies.truncate(400);
@@ -1509,17 +1699,29 @@ pub fn analyze_project(path: &Path) -> Project {
             classes: &classes,
             tags: &tag_list,
             kind: &kind,
-            modules: &lisp_agg.modules,
+            modules: &modules,
         },
         &all_dirs,
     );
     let components = deep::component_graph(&root_pkg, &jd.imports, &module_edges);
-    let patterns = deep::design_patterns(&classes, &lisp_agg.symbols, lisp_agg.hooks);
+    let patterns = deep::design_patterns(&classes, &symbols, hooks);
     let analyses = TextAnalyses::run(&texts);
-    let mut symbols = lisp_agg.symbols;
-    symbols.truncate(800);
-    let mut test_files = lisp_agg.test_files;
-    test_files.truncate(30);
+    let mut glossary = analyses.glossary;
+    merge_definitions(&mut glossary.defined, doc_definitions);
+    let mut own_names: BTreeSet<String> = BTreeSet::new();
+    for candidate in [&name, &meta.readme_title] {
+        if !candidate.trim().is_empty() {
+            own_names.insert(candidate.trim().to_lowercase());
+        }
+    }
+    if let Some(artifact) = &meta.artifact
+        && !artifact.trim().is_empty()
+    {
+        own_names.insert(artifact.trim().to_lowercase());
+    }
+    glossary
+        .defined
+        .retain(|d| !own_names.contains(&d.term.to_lowercase()));
 
     Project {
         name,
@@ -1540,9 +1742,9 @@ pub fn analyze_project(path: &Path) -> Project {
         notable_deps: notable,
         dirs,
         manifests,
-        modules: lisp_agg.modules,
+        modules,
         symbols,
-        tests: lisp_agg.tests,
+        tests,
         test_files,
         org_notes,
         org_note_count,
@@ -1560,8 +1762,9 @@ pub fn analyze_project(path: &Path) -> Project {
         patterns,
         runtime: analyses.runtime,
         decisions: analyses.decisions,
-        acronyms: analyses.glossary.acronyms,
-        defined_terms: analyses.glossary.defined,
+        acronyms: glossary.acronyms,
+        defined_terms: glossary.defined,
+        docs: docs_summary,
         keywords: analyses.keywords,
         topics_produced: jd.produced,
         topics_consumed: jd.consumed,

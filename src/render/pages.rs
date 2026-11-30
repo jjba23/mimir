@@ -288,15 +288,31 @@ fn at_a_glance(p: &Project) -> Vec<String> {
         }
     ));
     if let Some(artifact) = p.meta.artifact.as_deref().filter(|a| !a.is_empty()) {
-        out.push(format!(
-            "| Maven artifact | `{}:{artifact}` |",
-            p.meta.group.as_deref().unwrap_or("")
-        ));
+        let rust = p.tags.iter().any(|t| t == "cargo");
+        let node = p.tags.iter().any(|t| t == "node");
+        if rust {
+            out.push(format!("| Crate | `{artifact}` |"));
+        } else if node {
+            out.push(format!("| Package | `{artifact}` |"));
+        } else {
+            out.push(format!(
+                "| Maven artifact | `{}:{artifact}` |",
+                p.meta.group.as_deref().unwrap_or("")
+            ));
+        }
     }
     if !p.root_package.is_empty() {
         out.push(format!("| Base package | `{}` |", p.root_package));
     }
-    out.push(format!("| Classes found | {} |\n", p.classes.len()));
+    out.push(format!(
+        "| {} found | {} |\n",
+        if p.tags.iter().any(|t| t == "rust") {
+            "Types"
+        } else {
+            "Classes"
+        },
+        p.classes.len()
+    ));
     out
 }
 
@@ -865,9 +881,75 @@ fn runtime_section(p: &Project) -> Vec<String> {
     out
 }
 
+/// Definition of a concept from its doc comment, or from a definition stated in the project's documentation.
+fn concept_doc<'a>(p: &'a Project, name: &str, doc: &'a str) -> Option<&'a str> {
+    if !doc.is_empty() {
+        return Some(doc);
+    }
+    let low = name.to_lowercase();
+    p.defined_terms
+        .iter()
+        .find(|d| {
+            let term = d.term.to_lowercase();
+            term == low || (term.len() > 3 && low.contains(&term))
+        })
+        .map(|d| d.definition.as_str())
+}
+
+/// Documentation inventory: files, headings, code and diagram blocks, tables, tasks, links and keywords.
+fn documentation_section(p: &Project) -> Vec<String> {
+    let d = &p.docs;
+    if d.files == 0 {
+        return Vec::new();
+    }
+    let mut out = vec!["## Documentation\n".to_string()];
+    let mut bits = vec![format!(
+        "{} file(s) ({} Markdown, {} Org)",
+        d.files, d.markdown, d.org
+    )];
+    if d.headings > 0 {
+        bits.push(format!("{} headings", d.headings));
+    }
+    if d.tables > 0 {
+        bits.push(format!("{} tables", d.tables));
+    }
+    out.push(format!("{}.\n", bits.join(", ")));
+    if !d.code_blocks.is_empty() {
+        out.push(format!(
+            "Code blocks: {}.\n",
+            counted(d.code_blocks.iter().map(|(k, v)| (k, *v)))
+        ));
+    }
+    if !d.diagrams.is_empty() {
+        out.push(format!(
+            "Diagrams: {}.\n",
+            counted(d.diagrams.iter().map(|(k, v)| (k, *v)))
+        ));
+    }
+    if d.tasks_open + d.tasks_done > 0 {
+        out.push(format!(
+            "Tasks written down: {} open, {} done.\n",
+            d.tasks_open, d.tasks_done
+        ));
+    }
+    if d.links_internal + d.links_external > 0 {
+        out.push(format!(
+            "Links: {} internal, {} external.\n",
+            d.links_internal, d.links_external
+        ));
+    }
+    if !d.keywords.is_empty() {
+        out.push(format!(
+            "Declared keywords: {}.\n",
+            ticks(d.keywords.iter().take(20))
+        ));
+    }
+    out
+}
+
 /// Architecture decision records and documentation vocabulary.
 fn docs_sections(p: &Project) -> Vec<String> {
-    let mut out = Vec::new();
+    let mut out = documentation_section(p);
     if !p.decisions.is_empty() {
         out.push("## Architecture decisions\n".to_string());
         out.extend(tbl(
@@ -1043,7 +1125,7 @@ pub fn domain_md(ctxs: &[Ctx], terms: &Terms) -> String {
     let top = top_terms(terms, 40);
     let mut out = vec![
         "# Domain explanation\n".to_string(),
-        "Derived from class, entity and enum names across all projects. The most frequent business words hint at what the systems are about.\n".to_string(),
+        "Derived from the type and module names across all projects (Kotlin/Java types, Rust structs and enums, Scheme records) and from what the documentation says those words mean.\n".to_string(),
     ];
     if !top.is_empty() {
         let words: Vec<String> = top
@@ -1052,6 +1134,23 @@ pub fn domain_md(ctxs: &[Ctx], terms: &Terms) -> String {
             .map(|(t, _)| format!("**{t}**"))
             .collect();
         out.push(format!("**Dominant vocabulary:** {}.\n", words.join(", ")));
+    }
+    let mut defs: BTreeMap<String, (&str, &str)> = BTreeMap::new();
+    for c in ctxs {
+        for d in &c.project.defined_terms {
+            defs.entry(d.term.to_lowercase())
+                .or_insert((d.term.as_str(), d.definition.as_str()));
+        }
+    }
+    if !defs.is_empty() {
+        out.push("## What the words mean\n\nDefinitions the projects state in their own documentation.\n".to_string());
+        out.extend(tbl(
+            &["Term", "Definition"],
+            defs.values()
+                .take(40)
+                .map(|(term, definition)| row![format!("**{term}**"), *definition]),
+            60,
+        ));
     }
     out.push(
         "## Domain vocabulary\n\n| Term | Score | Projects | Example classes |\n|---|---:|---|---|"
@@ -1083,11 +1182,7 @@ pub fn domain_md(ctxs: &[Ctx], terms: &Terms) -> String {
             format!(
                 "- `{}` — {}",
                 k.name,
-                if k.doc.is_empty() {
-                    "no description in code"
-                } else {
-                    &k.doc
-                }
+                concept_doc(c.project, &k.name, &k.doc).unwrap_or("no description in code or docs")
             )
         }));
         out.push(String::new());
@@ -1151,6 +1246,35 @@ pub fn concept_graph_mermaid(ins: &Insights, limit: usize) -> String {
     lines.join("\n")
 }
 
+/// Model-assisted explanations, clearly labelled, or nothing when the run did not ask a model.
+fn llm_section(ins: &Insights) -> Vec<String> {
+    let Some(knowledge) = &ins.llm else {
+        return Vec::new();
+    };
+    if knowledge.definitions.is_empty() {
+        return Vec::new();
+    }
+    let mut defs: Vec<&crate::model::LlmDefinition> = knowledge.definitions.iter().collect();
+    defs.sort_by_key(|d| d.term.to_lowercase());
+    let mut out = vec![format!(
+        "\n## Model-assisted explanations\n\nOptional: `{}` explained {} term(s) from the evidence Mimir sent (class names, doc sentences, existing definitions). This is model output, not static analysis; check it against the code.\n",
+        knowledge.model, knowledge.terms_asked
+    )];
+    out.extend(tbl(
+        &["Term", "Explanation", "Kind"],
+        defs.iter().map(|d| {
+            let explanation = if d.aliases.is_empty() {
+                d.definition.clone()
+            } else {
+                format!("{} (also: {})", d.definition, commas(d.aliases.iter()))
+            };
+            row![format!("**{}**", d.term), explanation, d.category.clone()]
+        }),
+        300,
+    ));
+    out
+}
+
 /// Extra domain sections: concept map and distinctive vocabulary.
 #[must_use]
 pub fn domain_extra_md(ins: &Insights) -> String {
@@ -1171,6 +1295,7 @@ pub fn domain_extra_md(ins: &Insights) -> String {
             100,
         ));
     }
+    out.extend(llm_section(ins));
     out.join("\n") + "\n"
 }
 
@@ -1199,7 +1324,7 @@ pub fn glossary_md(ctxs: &[Ctx], terms: &Terms) -> String {
     };
     let mut out = vec![
         "# Domain terminology\n".to_string(),
-        "Entities, models and enums found in code. Definitions come from KDoc comments when present.\n".to_string(),
+        "Entities, models and enums found in code. Definitions come from doc comments and, when the code has none, from the projects' own documentation.\n".to_string(),
     ];
     let letters: std::collections::BTreeSet<String> =
         entries.iter().map(|(n, _)| upper_initial(n)).collect();
@@ -1216,18 +1341,18 @@ pub fn glossary_md(ctxs: &[Ctx], terms: &Terms) -> String {
             out.push(format!("\n## {letter}\n"));
             cur = letter;
         }
-        let Some(&(_, best)) = occ
+        let Some(&(pn, best)) = occ
             .iter()
             .find(|(_, k)| !k.doc.is_empty())
             .or_else(|| occ.first())
         else {
             continue;
         };
-        let doc = if best.doc.is_empty() {
-            "_no description in code_"
-        } else {
-            &best.doc
-        };
+        let doc = ctxs
+            .iter()
+            .find(|c| c.project.name == pn)
+            .and_then(|c| concept_doc(c.project, &best.name, &best.doc))
+            .unwrap_or("_no description in code or docs_");
         out.push(format!("**{name}** — {doc}  "));
         let fv: Vec<&String> = if best.fields.is_empty() {
             best.values.iter().collect()
@@ -1289,6 +1414,7 @@ pub fn glossary_extra_md(ins: &Insights) -> String {
             400,
         ));
     }
+    out.extend(llm_section(ins));
     out.join("\n") + "\n"
 }
 
@@ -1488,6 +1614,22 @@ fn project_search(c: &Ctx) -> Vec<[String; 4]> {
             .iter()
             .map(|t| entry("collection", t.as_str(), n.as_str(), &u)),
     );
+    for d in &p.defined_terms {
+        idx.push(entry(
+            "term",
+            d.term.as_str(),
+            format!("{n}: {}", d.definition),
+            &u,
+        ));
+    }
+    for a in &p.acronyms {
+        idx.push(entry(
+            "acronym",
+            a.abbr.as_str(),
+            format!("{n}: {}", a.expansion),
+            &u,
+        ));
+    }
     for s in p.symbols.iter().filter(|s| s.public) {
         idx.push(entry(
             "symbol",
@@ -1664,10 +1806,29 @@ pub fn build_site(
         architecture_md(projects, ins),
         "Architecture",
     ));
+    let mut search = search_index(&ctxs, terms);
+    if let Some(knowledge) = &ins.llm {
+        for d in &knowledge.definitions {
+            search.push(entry(
+                "model-term",
+                d.term.as_str(),
+                d.definition.clone(),
+                "domain.html",
+            ));
+            for alias in &d.aliases {
+                search.push(entry(
+                    "model-alias",
+                    alias.as_str(),
+                    format!("{}: {}", d.term, d.definition),
+                    "domain.html",
+                ));
+            }
+        }
+    }
     Site {
         pages,
         files,
-        search: search_index(&ctxs, terms),
+        search,
     }
 }
 
@@ -2355,7 +2516,7 @@ mod tests {
         let mut p = proj("p");
         p.classes = vec![class("Zed", "")];
         let md = glossary_md(&[ctx(&p)], &Terms::new());
-        assert!(md.contains("**Zed** — _no description in code_  "));
+        assert!(md.contains("**Zed** — _no description in code or docs_  "));
     }
 
     #[test]

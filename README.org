@@ -5,7 +5,7 @@
 #+language: en
 #+options: toc:2 num:nil
 
-[[./badges/license-mit.svg]] [[./badges/version-0.6.0.svg]] [[./badges/rust-1.92+.svg]] [[./badges/cargo-test.svg]] [[./badges/byggsteg.svg]] [[./badges/guix-guix-scm.svg]] [[./badges/nix-flake.svg]] [[./badges/platform-linux.svg]]
+[[./badges/license-mit.svg]] [[./badges/version-0.7.0.svg]] [[./badges/rust-1.92+.svg]] [[./badges/cargo-test.svg]] [[./badges/byggsteg.svg]] [[./badges/guix-guix-scm.svg]] [[./badges/nix-flake.svg]] [[./badges/platform-linux.svg]]
 
 /Read a directory of projects once and get a browsable atlas of what is in
 them: what each one is, how it is put together, what it depends on, what it
@@ -36,22 +36,32 @@ download of Mermaid for offline diagrams).
 - *Kotlin/Java services:* classes, entities, enums (with KDoc), REST endpoints
   (annotations and OpenAPI files), Kafka topics, MongoDB collections, notable
   dependencies, layers and package structure.
+- *Rust crates and workspaces:* package metadata, features, lib/bin targets,
+  workspace members, dependencies with their scope (runtime, dev, build,
+  workspace, path and workspace inheritance), structs, enums, traits, unions and
+  type aliases with their =///= docs, fields, variants, =impl= methods and trait
+  implementations, modules and =use= imports, tests, derives, unsafe and async.
 - *Scheme (Guile) and Emacs Lisp:* modules, public API (name, kind, signature,
   docstring, documented %), interactive commands, records and structs as domain
   concepts, libraries used, test counts and test files.
-- *Org and docs:* =README.org= parsing, Org notes with open and done TODO counts,
+- *Markdown and Org:* front matter and =#+KEYWORDS=, headings and summaries,
+  fenced/source blocks by language, diagram blocks (Mermaid, PlantUML, Graphviz),
+  tables, checkboxes and TODO states (including custom =#+TODO:= keywords),
+  internal and external links, Org property drawers and tags, definition lists
+  and glossary sections.
+- *Org notes and releases:* one note per Org file with open and done TODO counts,
   release headings from =CHANGELOG= and =NEWS=, =VISION.md= summary.
-- *All languages:* TODO and FIXME markers, tooling tags (Maven, Gradle, Guix,
-  Nix, Maak, Docker, Helm, Terraform...), project-to-project references.
-- *Dependencies:* structured list with versions and scopes from =pom.xml=,
-  Gradle, =package.json=, =requirements.txt=, Guix manifests and channels, Nix
-  flakes and Elisp lock files; cross-project shared dependencies and *version
-  drift*.
+- *All languages:* TODO and FIXME markers, tooling tags (Cargo, Maven, Gradle,
+  Guix, Nix, Maak, Docker, Helm, Terraform...), project-to-project references.
+- *Dependencies:* structured list with versions and scopes from =Cargo.toml=,
+  =pom.xml=, Gradle, =package.json=, =requirements.txt=, Guix manifests and
+  channels, Nix flakes and Elisp lock files; cross-project shared dependencies
+  and *version drift*.
 - *Architecture:* detected styles (layered, hexagonal, event-driven, CQRS, REST
   service, modular, IaC...), component dependency graph from imports (Kotlin and
-  Java packages, Scheme modules, Elisp features) with fan-in, fan-out and
-  instability metrics and *dependency cycles*, framework stereotypes, type
-  hierarchy (extends and implements), key operations per class.
+  Java packages, Rust modules, Scheme modules, Elisp features) with fan-in,
+  fan-out and instability metrics and *dependency cycles*, framework stereotypes,
+  type hierarchy (extends and implements), key operations per class.
 - *Design patterns:* factories, builders, strategies, adapters and ports,
   repositories, rules and specifications, value objects, sealed hierarchies,
   macros and DSLs, generic functions, hooks.
@@ -60,9 +70,13 @@ download of Mermaid for offline diagrams).
   environment variables and config properties, GitHub workflows (triggers, jobs,
   reusable workflows), Dockerfiles, Helm charts, Terraform resources, Kubernetes
   kinds, ADRs.
-- *Domain language:* acronyms and defined terms from docs, tf-idf distinctive
-  vocabulary per project, cross-project concept map, context map (projects sharing
-  domain concepts), glossary.
+- *Domain language:* acronyms and defined terms from prose and glossary sections
+  (expansion-first, abbreviation-first, bold or backticked terms, definition
+  lists, "X is/means/refers to Y" sentences, glossary tables), definitions from
+  doc comments and documentation, tf-idf distinctive vocabulary per project,
+  cross-project concept map, context map (projects sharing domain concepts) and
+  glossary. Each definition is shown next to the word it explains, with the file
+  it came from.
 
 * HTML features
 
@@ -75,6 +89,12 @@ download of Mermaid for offline diagrams).
   references, focus text)
 - Per-project relations graph (referenced by and references)
 - Sortable and filterable tables, on-page contents
+- A *Documentation* section per project: files by format, code and diagram blocks
+  by language, tables, tasks open and done, link counts and declared keywords
+- A *Domain* page that states what the words mean, and a per-project "Language
+  used in the docs" table: acronym expansions and definitions, each with the file
+  that states it
+- Optional model-assisted explanations, clearly labelled as model output
 - Offline Mermaid: =mermaid.min.js= is downloaded once to =~/.cache/mimir=
   and copied to =assets/=; falls back to the CDN if unavailable
 
@@ -125,6 +145,7 @@ mimir --source ~/Hacking --out ~/Documents/mimir-hacking
 mimir --only ah-mdm-sourcing-ctms-request-handler --no-video
 mimir --offline                            # never download Mermaid (CDN fallback); same as MIMIR_OFFLINE=1
 mimir --dump-json analysis.json            # also dump the raw analysis for debugging
+mimir --llm                                # optional model explanations (needs MIMIR_LLM_URL)
 open ~/Documents/mimir/index.html
 #+end_src
 
@@ -152,15 +173,42 @@ Environment: =MIMIR_CACHE_DIR= overrides the cache directory (default
 =~/.cache/mimir=, holds =mermaid.min.js=); =MIMIR_OFFLINE=1= is the same
 as =--offline=.
 
+* Optional model-assisted notes
+
+The static scan finds the words; =--llm= can additionally ask an
+OpenAI-compatible chat endpoint to explain the most prominent ones.  It is off
+by default and never replaces the static analysis: the pages label the output as
+model-generated, and every answer is cached.
+
+#+begin_src sh
+export MIMIR_LLM_URL=https://api.example.com/v1/chat/completions
+export MIMIR_LLM_MODEL=gpt-4o-mini           # default
+export MIMIR_LLM_API_KEY=...                  # when the endpoint wants one
+mimir --llm
+#+end_src
+
+Only the candidate term and the evidence the static analysis found for it (class
+names, doc-comment sentences, field names, definitions already in the docs) are
+sent -- never source files.  =MIMIR_LLM_CACHE_DIR= overrides the reply cache
+(default =~/.cache/mimir/llm=), =MIMIR_LLM_TIMEOUT= the request timeout in
+seconds (default 60).  =curl= is the transport, so the binary keeps no HTTP or
+TLS dependency.  If the endpoint is unreachable, times out or returns nothing
+usable, the run prints a warning and continues; =--offline= disables the
+feature.  The API key is written to a private curl header file, never passed on
+the command line.
+
 * Limits
 
-Analysis is heuristic and static: regular expressions and paren matching over
-Kotlin, Java, Scheme and Elisp sources, manifests, OpenAPI files, YAML and Org.
-The "explanations" are templated from what was found; domain definitions come
-from KDoc and docstrings, so undocumented code shows no description.  Project
-relations come from names mentioned in other projects' files, not from runtime
-tracing.  Without internet on the first run, Mermaid in the HTML loads from a
-CDN, so offline you only get the static SVG images (the =.mmd= sources remain).
+Analysis is heuristic and static: regular expressions, TOML sections and paren
+matching over Kotlin, Java, Rust, Scheme and Elisp sources, Cargo/pom/Gradle/npm
+manifests, Markdown and Org, OpenAPI documents and YAML.  The "explanations" are
+templated from what was found; domain definitions come from doc comments and
+from the documentation's own definitions, so an undocumented, undefined word has
+no explanation.  Model-assisted notes are optional and model-generated: they are
+labelled as such and worth checking against the code.  Project relations come
+from names mentioned in other projects' files, not from runtime tracing.
+Without internet on the first run, Mermaid in the HTML loads from a CDN, so
+offline you only get the static SVG images (the =.mmd= sources remain).
 
 * Development
 
@@ -184,11 +232,12 @@ cargo test --locked
 #+end_src
 
 Layout: =model.rs= (data model), =textutil.rs= (shared helpers), =analyze.rs=
-(per-project scan), =lisp.rs= (Scheme, Emacs Lisp, Org), =deep/manifests.rs=
+(per-project scan), =rust.rs= (Cargo manifests, Rust sources), =docs.rs=
+(Markdown and Org), =lisp.rs= (Scheme, Emacs Lisp, Org), =deep/manifests.rs=
 (dependencies, systems, runtime, glossary) and =deep/structure.rs= (JVM details,
-architecture, patterns, insights), =render/= (markdown pages, SVG, Mermaid →
-=Site=), =html.rs= (Markdown → HTML, shell, search index), =media.rs= (videos),
-=cli.rs=.
+architecture, patterns, insights), =llm.rs= (optional model transport),
+=render/= (markdown pages, SVG, Mermaid → =Site=), =html.rs= (Markdown → HTML,
+shell, search index), =media.rs= (videos), =cli.rs=.
 
 * Releasing
 
@@ -198,7 +247,7 @@ One ritual, the same in every repository of this workshop:
 maak version                 # the version this checkout would be released as
 maak version-check           # do the files that name the version agree?
 maak sync-version            # write the version into its copies
-maak release 0.5.0 "notes"   # the copies, the notes, the gate, the commit,
+maak release 0.7.0 "notes"   # the copies, the notes, the gate, the commit,
                              # the tag, the push and the release on the forge
 #+end_src
 

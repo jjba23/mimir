@@ -60,7 +60,7 @@ pub struct Dependency {
     pub name: String,
     pub version: String,
     pub scope: String,
-    /// Ecosystem: `maven`, `gradle`, `npm`, `pip`, `guix`, `elisp`, `nix`.
+    /// Ecosystem: `maven`, `gradle`, `npm`, `pip`, `cargo`, `guix`, `elisp`, `nix`.
     pub eco: String,
     pub file: String,
 }
@@ -198,6 +198,51 @@ pub struct Glossary {
     pub defined: Vec<DefinedTerm>,
 }
 
+/// Facts aggregated from the documentation files of one project (Markdown, Org, Texinfo).
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct DocsSummary {
+    /// Documentation files parsed (README included).
+    pub files: usize,
+    pub markdown: usize,
+    pub org: usize,
+    /// Headings seen across all documentation files.
+    pub headings: usize,
+    /// Fenced/source-block language -> blocks.
+    pub code_blocks: BTreeMap<String, usize>,
+    /// Diagram language (`mermaid`, `plantuml`, `graphviz`, ...) -> blocks.
+    pub diagrams: BTreeMap<String, usize>,
+    pub tables: usize,
+    /// Unchecked checkboxes (`- [ ]`) and open TODO states.
+    pub tasks_open: usize,
+    /// Checked checkboxes (`- [x]`) and done TODO states.
+    pub tasks_done: usize,
+    pub links_internal: usize,
+    pub links_external: usize,
+    /// Front-matter / `#+KEYWORDS` values, first file wins.
+    pub front_matter: BTreeMap<String, String>,
+    /// Declared keywords and tags, sorted and unique.
+    pub keywords: Vec<String>,
+}
+
+/// One term explained by a language model.
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct LlmDefinition {
+    pub term: String,
+    pub definition: String,
+    pub aliases: Vec<String>,
+    /// `concept`, `process`, `role`, `system`, `metric` or `other`.
+    pub category: String,
+}
+
+/// Model-assisted domain notes; `None` when the run did not ask a model.
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct LlmKnowledge {
+    pub model: String,
+    /// Number of candidate terms the model was asked about.
+    pub terms_asked: usize,
+    pub definitions: Vec<LlmDefinition>,
+}
+
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct OrgNote {
     pub path: String,
@@ -284,6 +329,8 @@ pub struct Project {
     pub decisions: Vec<Decision>,
     pub acronyms: Vec<Acronym>,
     pub defined_terms: Vec<DefinedTerm>,
+    /// Aggregated Markdown/Org documentation facts.
+    pub docs: DocsSummary,
     /// Documentation keyword -> frequency (top 80).
     pub keywords: BTreeMap<String, usize>,
     pub topics_produced: Vec<String>,
@@ -386,6 +433,8 @@ pub struct Insights {
     pub defined: BTreeMap<String, DefinedAgg>,
     /// `(from, to, kind)` where kind is `has` or `isa`.
     pub concept_edges: Vec<(String, String, String)>,
+    /// Optional model-assisted domain notes (`--llm`).
+    pub llm: Option<LlmKnowledge>,
 }
 
 /// Per-file result of the Scheme / Emacs Lisp extractors.

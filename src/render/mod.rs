@@ -43,9 +43,16 @@ pub fn kind_color(kind: &str) -> &'static str {
     }
 }
 
-/// Domain concepts of a project (entities, DTOs, enums, data classes), documented ones first, at most `limit`.
+/// Domain concepts of a project (entities, DTOs, enums, Rust structs, records), documented ones first, at most
+/// `limit`.
 #[must_use]
 pub fn concepts(p: &Project, limit: usize) -> Vec<&ClassInfo> {
+    let typed = |c: &ClassInfo| {
+        c.kind.contains("struct")
+            || c.kind.contains("record")
+            || c.kind.contains("interface")
+            || c.kind.contains("data")
+    };
     let mut cs: Vec<&ClassInfo> = p
         .classes
         .iter()
@@ -53,7 +60,7 @@ pub fn concepts(p: &Project, limit: usize) -> Vec<&ClassInfo> {
             c.layer == "entity"
                 || c.layer == "dto"
                 || !c.values.is_empty()
-                || (!c.fields.is_empty() && c.kind.contains("data"))
+                || ((!c.fields.is_empty() || !c.methods.is_empty()) && typed(c))
         })
         .collect();
     // Stable sort: documented first, then most fields+values.

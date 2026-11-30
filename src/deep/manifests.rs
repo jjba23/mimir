@@ -11,7 +11,8 @@ use crate::model::{
     Acronym, ConfigKey, Decision, DefinedTerm, Dependency, DockerInfo, External, Glossary,
     HelmInfo, Runtime, Workflow,
 };
-use crate::textutil::{prefix, re};
+use crate::rust;
+use crate::textutil::{prefix, re, squash};
 
 /// Group 1 of every match of `rx`.
 fn all<'t>(rx: &Regex, text: &'t str) -> impl Iterator<Item = &'t str> {
@@ -75,12 +76,13 @@ fn dep(rel: &str, name: String, version: &str, scope: &str, eco: &str) -> Depend
     }
 }
 
-/// Structured dependencies of one manifest file (`pom.xml`, `build.gradle[.kts]`, `package.json`, `requirements.txt`,
-/// `manifest.scm`, `elpaca-lock.eld`, `flake.nix`, `channels.scm`); other files yield nothing.
+/// Structured dependencies of one manifest file (`pom.xml`, `build.gradle[.kts]`, `Cargo.toml`, `package.json`,
+/// `requirements.txt`, `manifest.scm`, `elpaca-lock.eld`, `flake.nix`, `channels.scm`); other files yield nothing.
 pub fn parse_deps(rel: &str, text: &str) -> Vec<Dependency> {
     let base = base_name(rel);
     match base {
         "pom.xml" => maven_deps(rel, text),
+        "Cargo.toml" => rust::cargo_manifest(rel, text).deps,
         "package.json" => npm_deps(rel, text),
         "requirements.txt" => pip_deps(rel, text),
         "manifest.scm" => guix_manifest_deps(rel, text),
@@ -685,13 +687,74 @@ fn initials_ok(abbr: &str, expansion: &str) -> bool {
 
 /// Documentation files that feed the glossary and keyword extraction.
 fn is_doc(rel: &str) -> bool {
-    ends_with_any(rel, &[".md", ".org", ".texi", ".txt"])
+    ends_with_any(rel, &[".md", ".markdown", ".org", ".texi", ".txt"])
 }
 
-/// Acronyms and defined terms from markdown/org/texinfo documentation.
+/// Words that name a document section rather than a domain concept.
+static GENERIC_TERMS: LazyLock<BTreeSet<&'static str>> = LazyLock::new(|| {
+    "the a an it this that these those we you they i note notes example examples usage install installation license licence summary overview introduction requirements features contents readme todo changelog news contributing development testing configuration options commands references links see also background motivation goals non-goals design architecture api roadmap acknowledgements credits copyright status why what how chapter section appendix table figure index analysis changes limits performance releasing projects project"
+        .split_whitespace()
+        .collect()
+});
+
+/// Strip markup from a term.
+fn clean_term(raw: &str) -> String {
+    static MARKUP: LazyLock<Regex> = LazyLock::new(|| re(r"[*_`~=]"));
+    let t = MARKUP.replace_all(raw, "");
+    squash(&t)
+        .trim_matches([':', '-', ' ', '.', ',', ';'])
+        .to_string()
+}
+
+/// Strip markup and trailing punctuation from a definition, capped at 320 characters.
+fn clean_definition(raw: &str) -> String {
+    static IMAGE: LazyLock<Regex> = LazyLock::new(|| re(r"!\[([^\]]*)\]\([^)]*\)"));
+    static MD_LINK: LazyLock<Regex> = LazyLock::new(|| re(r"\[([^\]]*)\]\([^)]*\)"));
+    static ORG_LINK: LazyLock<Regex> = LazyLock::new(|| re(r"\[\[[^\]]*\]\[([^\]]+)\]\]"));
+    static PLAIN_LINK: LazyLock<Regex> = LazyLock::new(|| re(r"\[\[([^\]]+)\]\]"));
+    static HTML: LazyLock<Regex> = LazyLock::new(|| re(r"</?[A-Za-z][^>]*>"));
+    static MARKUP: LazyLock<Regex> = LazyLock::new(|| re(r"[*_`~]"));
+    let s = IMAGE.replace_all(raw, "$1");
+    let s = MD_LINK.replace_all(&s, "$1");
+    let s = ORG_LINK.replace_all(&s, "$1");
+    let s = PLAIN_LINK.replace_all(&s, "$1");
+    let s = HTML.replace_all(&s, " ");
+    let s = MARKUP.replace_all(&s, " ");
+    prefix(squash(&s).trim_matches([' ', ':', '-', ',', ';', '.']), 320)
+}
+
+/// Whether `term` looks like domain vocabulary rather than a heading or a sentence.
+fn plausible_term(term: &str) -> bool {
+    let count = term.chars().count();
+    if !(2..=50).contains(&count) || !term.chars().any(char::is_alphabetic) {
+        return false;
+    }
+    let low = term.to_lowercase();
+    if GENERIC_TERMS.contains(low.as_str()) || low.contains("://") || low.contains('|') {
+        return false;
+    }
+    if low.split_whitespace().count() > 5 || term.ends_with(['.', '!', '?']) {
+        return false;
+    }
+    if low.split_whitespace().next().is_some_and(|w| {
+        matches!(
+            w,
+            "a" | "an" | "the" | "it" | "this" | "that" | "we" | "you"
+        )
+    }) {
+        return false;
+    }
+    true
+}
+
+/// Acronyms and defined terms from Markdown/Org/Texinfo documentation.
+///
+/// The patterns cover the conventions people actually use: an expansion followed by its abbreviation (or the
+/// reverse), a bold or backticked term with a dash or colon, Markdown definition lists, Org description lists,
+/// "X is/means/refers to Y" sentences, glossary tables, and a heading followed by its explanation.
 pub fn glossary_terms(texts: &[(String, String)]) -> Glossary {
     static FENCE: LazyLock<Regex> =
-        LazyLock::new(|| re(r"(?is)```.*?```|#\+begin_src.*?#\+end_src"));
+        LazyLock::new(|| re(r"(?is)```.*?```|~~~.*?~~~|#\+begin_src.*?#\+end_src"));
     static LONG_FORM: LazyLock<Regex> = LazyLock::new(|| {
         re(r"\b([A-Z][A-Za-z]+(?:[ \-][A-Za-z]+){1,5})\s+\(([A-Z][A-Z0-9]{1,7})s?\)")
     });
@@ -700,46 +763,125 @@ pub fn glossary_terms(texts: &[(String, String)]) -> Glossary {
     static BOLD: LazyLock<Regex> = LazyLock::new(|| {
         re(r"(?m)^\s*[-*+]\s+\*\*([^*\n]{2,40})\*\*\s*(?:[:—–]|-{1,2})\s*(.{10,240})$")
     });
+    static TICK: LazyLock<Regex> =
+        LazyLock::new(|| re(r"(?m)^\s*[-*+]\s+`([^`\n]{2,40})`\s*(?:[:—–]|-{1,2})\s*(.{10,240})$"));
     static DESCRIPTION: LazyLock<Regex> =
         LazyLock::new(|| re(r"(?m)^\s*[-+]\s+([^:\n\[\]]{2,40}?)\s+::\s+(.{10,240})$"));
+    static DASH: LazyLock<Regex> =
+        LazyLock::new(|| re(r"(?m)^\s*[-*+]\s+([A-Z][\w \-]{1,40})\s+[—–]\s+(.{10,240})$"));
+    static HEADING_DEF: LazyLock<Regex> = LazyLock::new(|| {
+        re(r"(?m)^(?:#{2,4}|\*{2,4})\s+([A-Za-z][\w \-]{1,40})\s*\n+([A-Z].{20,240})$")
+    });
+    static IS_DEF: LazyLock<Regex> = LazyLock::new(|| {
+        re(
+            r"\b([A-Z][A-Za-z0-9]+(?:[ \-][A-Z][A-Za-z0-9]+){0,4})\s+(?:is|are|means|refers to|stands for|denotes)\s+(?:a|an|the)?\s*([^.\n]{10,200})",
+        )
+    });
     static TABLE: LazyLock<Regex> =
         LazyLock::new(|| re(r"(?m)^\|\s*\**([^|*\n]{2,40})\**\s*\|\s*([^|\n]{10,240})\|"));
+    static ABBR_ROW: LazyLock<Regex> = LazyLock::new(|| {
+        re(
+            r"(?m)^\s*[-*+]\s+\*{0,2}([A-Z][A-Z0-9]{1,7})\*{0,2}\s*(?::|—|–|-{1,2})\s*([A-Za-z][\w /\-]{4,60})$",
+        )
+    });
     static GLOSSARY_FILE: LazyLock<Regex> =
         LazyLock::new(|| re(r"(?i)glossary|terminology|vocabulary|concepts"));
     let mut acr: BTreeMap<String, (String, String)> = BTreeMap::new();
-    let mut defs: BTreeMap<String, (String, String)> = BTreeMap::new();
+    let mut defs: BTreeMap<String, (String, String, String)> = BTreeMap::new();
+    let add_acr =
+        |abbr: &str, expansion: &str, rel: &str, acr: &mut BTreeMap<String, (String, String)>| {
+            let abbr = clean_term(abbr).to_uppercase();
+            let expansion = clean_definition(expansion);
+            if abbr.chars().count() < 2
+                || expansion.chars().count() < 4
+                || !initials_ok(&abbr, &expansion)
+            {
+                return;
+            }
+            acr.entry(abbr)
+                .or_insert_with(|| (expansion, rel.to_string()));
+        };
     for (rel, t) in texts.iter().filter(|(rel, _)| is_doc(rel)) {
         let body = FENCE.replace_all(t, "");
         for m in LONG_FORM
             .captures_iter(&body)
             .filter(|m| initials_ok(&m[2], &m[1]))
         {
-            acr.entry(m[2].to_string())
-                .or_insert_with(|| (m[1].to_string(), rel.clone()));
+            add_acr(&m[2], &m[1], rel, &mut acr);
         }
         for m in ABBR_FIRST
             .captures_iter(&body)
             .filter(|m| initials_ok(&m[1], &m[2]))
         {
-            acr.entry(m[1].to_string())
-                .or_insert_with(|| (m[2].to_string(), rel.clone()));
+            add_acr(&m[1], &m[2], rel, &mut acr);
         }
+        let mut add_def = |term: &str, definition: &str| {
+            let term = clean_term(term);
+            let definition = clean_definition(definition);
+            if !plausible_term(&term)
+                || definition.chars().count() < 10
+                || !crate::textutil::looks_like_explanation(&definition)
+            {
+                return;
+            }
+            let key = term.to_lowercase();
+            let glossary = GLOSSARY_FILE.is_match(rel);
+            let replace = match defs.get(&key) {
+                None => true,
+                Some((_, old, old_file)) => {
+                    let old_glossary = GLOSSARY_FILE.is_match(old_file);
+                    (glossary && !old_glossary)
+                        || (glossary == old_glossary
+                            && definition.chars().count() > old.chars().count() + 10)
+                }
+            };
+            if replace {
+                defs.insert(key, (term, definition, rel.clone()));
+            }
+        };
         for m in BOLD.captures_iter(&body) {
-            defs.entry(m[1].trim().to_string())
-                .or_insert_with(|| (m[2].trim().to_string(), rel.clone()));
+            if let (Some(term), Some(definition)) = (m.get(1), m.get(2)) {
+                add_def(term.as_str(), definition.as_str());
+            }
+        }
+        for m in TICK.captures_iter(&body) {
+            if let (Some(term), Some(definition)) = (m.get(1), m.get(2)) {
+                add_def(term.as_str(), definition.as_str());
+            }
         }
         for m in DESCRIPTION.captures_iter(&body) {
-            let term = m[1].trim_matches(['/', '~', '=', '*', ' ']).to_string();
-            defs.entry(term)
-                .or_insert_with(|| (m[2].trim().to_string(), rel.clone()));
+            if let (Some(term), Some(definition)) = (m.get(1), m.get(2)) {
+                add_def(term.as_str(), definition.as_str());
+            }
+        }
+        for m in DASH.captures_iter(&body) {
+            if let (Some(term), Some(definition)) = (m.get(1), m.get(2)) {
+                add_def(term.as_str(), definition.as_str());
+            }
+        }
+        for m in HEADING_DEF.captures_iter(&body) {
+            if let (Some(term), Some(definition)) = (m.get(1), m.get(2)) {
+                add_def(term.as_str(), definition.as_str());
+            }
+        }
+        for m in IS_DEF.captures_iter(&body) {
+            if let (Some(term), Some(definition)) = (m.get(1), m.get(2)) {
+                add_def(term.as_str(), definition.as_str());
+            }
         }
         if GLOSSARY_FILE.is_match(rel) {
             for m in TABLE
                 .captures_iter(&body)
                 .filter(|m| !m[1].chars().all(|c| matches!(c, '-' | ':' | ' ')))
             {
-                defs.entry(m[1].trim().to_string())
-                    .or_insert_with(|| (m[2].trim().to_string(), rel.clone()));
+                if let (Some(term), Some(definition)) = (m.get(1), m.get(2)) {
+                    add_def(term.as_str(), definition.as_str());
+                }
+            }
+            for m in ABBR_ROW.captures_iter(&body) {
+                if let (Some(abbr), Some(expansion)) = (m.get(1), m.get(2)) {
+                    add_acr(abbr.as_str(), expansion.as_str(), rel, &mut acr);
+                }
             }
         }
     }
@@ -754,9 +896,9 @@ pub fn glossary_terms(texts: &[(String, String)]) -> Glossary {
             })
             .collect(),
         defined: defs
-            .into_iter()
+            .into_values()
             .take(80)
-            .map(|(term, (definition, file))| DefinedTerm {
+            .map(|(term, definition, file)| DefinedTerm {
                 term,
                 definition,
                 file,
@@ -770,21 +912,28 @@ static STOP: LazyLock<BTreeSet<&'static str>> = LazyLock::new(|| {
     "the and for with that this from are was were will have has had not but you your can all any one use used using when what which their there they them
 its into than then also more most some such only other about over under after before each may must should would could shall does did done been being
 how why who whom here where while within without between through during these those very just like our out per via etc see new set get run make made
-file files project projects code code the true false nil default example examples section note notes following below above first second via add added"
+file files project projects code code the true false nil default example examples section note notes following below above first second via add added
+term terms definition definitions glossary meaning means called known"
         .split_whitespace()
         .collect()
 });
 
 /// Most frequent documentation words (stop words removed), at most `limit`.
 pub fn keyword_counts(texts: &[(String, String)], limit: usize) -> BTreeMap<String, usize> {
+    static FRONT: LazyLock<Regex> = LazyLock::new(|| re(r"(?s)\A\s*---.*?\n---"));
     static STRIP: LazyLock<Regex> = LazyLock::new(|| {
-        re(r"(?is)```.*?```|#\+begin_src.*?#\+end_src|https?://\S+|\[\[[^\]]*\]\]")
+        re(
+            r"(?is:```.*?```|~~~.*?~~~)|(?is:#\+begin_\w+.*?#\+end_\w+)|https?://\S+|!\[[^\]]*\]\([^)]*\)|\[\[[^\]]*\]\[[^\]]*\]\]|\[\[[^\]]*\]\]|\[[^\]]*\]\([^)]*\)|<[^>]+>|(?m:^[ \t]*#\+.*$)|(?ms:^[ \t]*:PROPERTIES:.*?:END:)|(?m:^[ \t]*:[\w-]+:.*$)|(?m:^[ \t]*[-+][ \t]+\[[ xX-]\][ \t]*)|(?m:^[ \t]*[*#]+[ \t]+)",
+        )
     });
-    static WORD: LazyLock<Regex> = LazyLock::new(|| re(r"[A-Za-z][a-z]{3,}"));
+    static MARKUP: LazyLock<Regex> = LazyLock::new(|| re(r"[*_`~=]"));
+    static WORD: LazyLock<Regex> = LazyLock::new(|| re(r"[A-Za-z][A-Za-z-]{2,}"));
     let mut counter = Counter::default();
     let mut word = String::new();
     for (_, t) in texts.iter().filter(|(rel, _)| is_doc(rel)) {
-        let body = STRIP.replace_all(t, " ");
+        let body = FRONT.replace(t, " ");
+        let body = STRIP.replace_all(&body, " ");
+        let body = MARKUP.replace_all(&body, " ");
         for w in WORD.find_iter(&body) {
             word.clear();
             word.push_str(w.as_str());

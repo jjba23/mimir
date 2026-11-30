@@ -289,6 +289,11 @@ pub fn jvm_details(root: &Path, files: &[PathBuf], classes: &mut [ClassInfo]) ->
             class.supers = span.supers;
             class.annotations = span.annotations;
             class.methods = span.methods;
+            if let Some(layer) = annotated_layer(&class.annotations)
+                && class.layer == "other"
+            {
+                class.layer = layer.to_string();
+            }
         }
         out.imports.push((scan.rel, scan.package, scan.imports));
     }
@@ -298,6 +303,23 @@ pub fn jvm_details(root: &Path, files: &[PathBuf], classes: &mut [ClassInfo]) ->
 }
 
 // ====================================================================== design patterns
+
+/// Architectural layer implied by a framework annotation, when the name and path say nothing.
+fn annotated_layer(annotations: &[String]) -> Option<&'static str> {
+    for a in annotations {
+        let layer = match a.as_str() {
+            "Entity" | "Document" | "Table" | "Embeddable" | "MappedSuperclass" => "entity",
+            "RestController" | "Controller" | "Endpoint" | "RequestMapping" => "entry",
+            "Service" | "UseCase" => "service",
+            "Repository" | "Dao" => "persistence",
+            "Configuration" | "ConfigurationProperties" => "config",
+            "Dto" | "DTO" | "Request" | "Response" => "dto",
+            _ => continue,
+        };
+        return Some(layer);
+    }
+    None
+}
 
 type PatternRule = fn(&str, &ClassInfo) -> bool;
 
@@ -842,7 +864,12 @@ fn context_pairs(projects: &[Project]) -> Vec<ContextPair> {
 }
 
 fn is_entity_like(c: &ClassInfo) -> bool {
-    matches!(c.layer.as_str(), "entity" | "dto") || !c.fields.is_empty() || !c.values.is_empty()
+    matches!(c.layer.as_str(), "entity" | "dto")
+        || !c.fields.is_empty()
+        || !c.values.is_empty()
+        || c.kind.contains("struct")
+        || c.kind.contains("record")
+        || c.kind.contains("interface")
 }
 
 /// Top 12 tf-idf keywords per project (`idf = ln((n + 1) / (df + 0.5))`).
@@ -988,6 +1015,22 @@ pub fn insights(projects: &[Project]) -> Insights {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn annotations_decide_the_layer_when_names_do_not() {
+        assert_eq!(annotated_layer(&["Entity".to_string()]), Some("entity"));
+        assert_eq!(annotated_layer(&["Document".to_string()]), Some("entity"));
+        assert_eq!(
+            annotated_layer(&["RestController".to_string()]),
+            Some("entry")
+        );
+        assert_eq!(annotated_layer(&["Service".to_string()]), Some("service"));
+        assert_eq!(
+            annotated_layer(&["Repository".to_string()]),
+            Some("persistence")
+        );
+        assert_eq!(annotated_layer(&["Deprecated".to_string()]), None);
+    }
+
     #[test]
     fn tarjan_handles_self_loops_and_edges_to_unknown_nodes() {
         let mut g: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();

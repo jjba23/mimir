@@ -6,9 +6,12 @@
 pub mod analyze;
 pub mod cli;
 pub mod deep;
+pub mod docs;
 pub mod html;
 pub mod lisp;
+pub mod llm;
 pub mod media;
 pub mod model;
 pub mod render;
+pub mod rust;
 pub mod textutil;
