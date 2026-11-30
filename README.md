@@ -57,3 +57,12 @@ Analysis is heuristic and static (regexes and paren matching over Kotlin/Java/Sc
 "explanations" are templated from what was found; domain definitions come from KDoc and docstrings, so undocumented code
 shows no description. Project relations come from names mentioned in other projects' files, not from runtime tracing.
 Without internet on the first run, Mermaid in HTML loads from a CDN, so offline you only get the static SVG images (the `.mmd` sources remain).
+
+## Development
+
+```sh
+python3 -m unittest discover -s tests -t .   # tests
+basedpyright                                 # type check (recommended mode, must stay at 0 errors / 0 warnings)
+```
+
+The data model lives in `workatlas/models.py` (TypedDicts); `analyze.py` and `deep.py` produce it, `render.py` and `media.py` consume it.

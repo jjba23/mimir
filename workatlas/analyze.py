@@ -1,17 +1,18 @@
 """Static analysis of project directories. Pure stdlib, heuristic, never executes project code."""
 from __future__ import annotations
 
-import os
 import re
 from collections import Counter, defaultdict
 from pathlib import Path
 
 from . import deep as D
 from .lisp import elisp_file, org_summary, release_headings, scheme_file
-SKIP_DIRS = {
-    ".git", "node_modules", "target", "build", "dist", "out", ".idea", ".gradle", ".terraform",
-    "apm_modules", "__pycache__", ".venv", "venv", ".mvn", ".next", "vendor", ".cache",
-}
+from .models import (
+    ArchInput, Architecture, ClassInfo, Dependency, Edge, Endpoint, JvmDetails, Meta, Module, OrgNote, Project, Symbol, TermStat,
+    Terms, Todo,
+)
+from .textutil import CLASS_RE, SKIP_DIRS, first, kdoc_before, read, walk
+
 CODE_EXT = {
     ".kt": "Kotlin", ".java": "Java", ".py": "Python", ".js": "JavaScript", ".ts": "TypeScript",
     ".tsx": "TypeScript", ".jsx": "JavaScript", ".go": "Go", ".tf": "Terraform", ".sh": "Shell",
@@ -24,7 +25,6 @@ CODE_EXT = {
 LANG_NOT_CODE = {"YAML", "JSON", "Markdown", "XML", "HTML", "CSS", "Org", "Texinfo"}
 TEXT_EXT = {".yml", ".yaml", ".md", ".MD", ".xml", ".properties", ".tf", ".gradle", ".kts", ".json", ".toml", ".txt",
             ".org", ".scm", ".el", ".nix", ".texi"}
-MAX_FILE = 300_000
 MAX_TEXT_FILES = 2500
 
 STOP_TERMS = {
@@ -61,49 +61,11 @@ LAYER_SUFFIX = [
     ("persistence", ("Repository", "Dao", "Store")),
     ("config", ("Config", "Configuration", "Properties")),
 ]
-CLASS_RE = re.compile(
-    r"^[ \t]*((?:(?:public|private|protected|internal|open|abstract|sealed|data|enum|final|static|annotation|value)\s+)*)"
-    r"(class|interface|object|record|enum)\s+([A-Z]\w*)", re.M)
-
 
 def split_camel(name: str) -> list[str]:
     name = name.replace("GraphQL", "Graphql")
-    return [p.lower() for p in re.findall(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+|\d+", name) if len(p) > 1]
-
-
-def read(p: Path, limit: int = MAX_FILE) -> str:
-    try:
-        if p.stat().st_size > limit:
-            return ""
-        return p.read_text(errors="ignore")
-    except OSError:
-        return ""
-
-
-def walk(root: Path):
-    for dp, dns, fns in os.walk(root):
-        dns[:] = [d for d in dns if d not in SKIP_DIRS]
-        for f in fns:
-            yield Path(dp) / f
-
-
-def kdoc_before(text: str, pos: int) -> str:
-    head = text[:pos].rstrip()
-    # skip annotation lines directly above the declaration
-    while True:
-        m = re.search(r"\n[ \t]*@[\w.]+(\([^\n]*\))?[ \t]*$", head)
-        if not m:
-            break
-        head = head[: m.start()].rstrip()
-    if not head.endswith("*/"):
-        return ""
-    start = head.rfind("/**")
-    if start < 0:
-        return ""
-    body = re.sub(r"^\s*\*+ ?", "", head[start + 3:-2], flags=re.M).strip()
-    body = re.sub(r"\[([^\]]+)\]", r"\1", body)
-    first = re.split(r"\n\s*\n|(?<=[.!?])\s", body, maxsplit=1)[0]
-    return " ".join(first.split())
+    parts: list[str] = re.findall(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+|\d+", name)
+    return [p.lower() for p in parts if len(p) > 1]
 
 
 def ctor_fields(text: str, end: int) -> list[tuple[str, str]]:
@@ -145,7 +107,7 @@ def layer_of(name: str, path: str) -> str:
     return "other"
 
 
-def detect_kind(name: str, tags: set[str], languages: dict | None = None) -> str:
+def detect_kind(name: str, tags: set[str], languages: dict[str, int] | None = None) -> str:
     low = name.lower()
     langs = languages or {}
     org = (languages or {}).get("Org", 0)
@@ -166,22 +128,21 @@ def detect_kind(name: str, tags: set[str], languages: dict | None = None) -> str
     return "other"
 
 
-def analyze_project(path: Path) -> dict:
+def analyze_project(path: Path) -> Project:
     name = path.name
-    lang_loc: Counter = Counter()
-    lang_files: Counter = Counter()
+    lang_loc: Counter[str] = Counter()
+    lang_files: Counter[str] = Counter()
     files = list(walk(path))
     tags: set[str] = set()
     texts: list[tuple[str, str]] = []
-    classes: list[dict] = []
-    endpoints: list[dict] = []
+    classes: list[ClassInfo] = []
+    endpoints: list[Endpoint] = []
     topics: set[str] = set()
     collections: set[str] = set()
     deps: set[str] = set()
     manifests: list[str] = []
-    meta: dict = {}
-    pkg_dirs: Counter = Counter()
-    base_pkg_root: Path | None = None
+    meta: Meta = {}
+    pkg_dirs: Counter[str] = Counter()
 
     for p in files:
         rel = str(p.relative_to(path))
@@ -248,10 +209,11 @@ def analyze_project(path: Path) -> dict:
         meta["readme_title"] = om.get("title", name)
         meta["readme_summary"] = om.get("summary", "")
         meta["readme_headings"] = om.get("headings", [])
-        if om.get("subtitle"):
-            meta["description"] = om["subtitle"]
+        subtitle = om.get("subtitle")
+        if subtitle:
+            meta["description"] = subtitle
     else:
-        meta["readme_title"] = (re.search(r"^#\s+(.+)$", readme, re.M) or [None, name])[1].strip()
+        meta["readme_title"] = first(r"^#\s+(.+)$", readme, name, re.M).strip()
         para = ""
         for block in re.split(r"\n\s*\n", re.sub(r"^#.*$", "", readme, flags=re.M)):
             b = " ".join(block.split())
@@ -290,8 +252,9 @@ def analyze_project(path: Path) -> dict:
                 d = re.search(r'"description"\s*:\s*"([^"]+)"', t)
                 if d:
                     meta["description"] = d.group(1)
-    if not meta.get("description") and meta.get("catalog"):
-        d = re.search(r"description:\s*(.+)", meta["catalog"])
+    catalog = meta.get("catalog")
+    if not meta.get("description") and catalog:
+        d = re.search(r"description:\s*(.+)", catalog)
         if d:
             meta["description"] = d.group(1).strip().strip("\"'")
 
@@ -315,7 +278,7 @@ def analyze_project(path: Path) -> dict:
             if is_test:
                 continue
             kdoc = kdoc_before(text, cm.start())
-            entry = {
+            entry: ClassInfo = {
                 "name": cname, "kind": kind, "path": rel, "doc": kdoc,
                 "layer": layer_of(cname, "/" + rel), "fields": [], "values": [],
             }
@@ -332,9 +295,9 @@ def analyze_project(path: Path) -> dict:
             collections.add(mm.group(1))
 
     # ---- Lisp family (Scheme / Emacs Lisp), Org notes, TODOs ----
-    modules: list[dict] = []
-    symbols: list[dict] = []
-    imports: Counter = Counter()
+    modules: list[Module] = []
+    symbols: list[Symbol] = []
+    imports: Counter[str] = Counter()
     own: set[str] = set()
     tests = 0
     test_files: list[str] = []
@@ -372,15 +335,16 @@ def analyze_project(path: Path) -> dict:
     if "guile" in tags or "emacs" in tags:
         public = [s for s in symbols if s["public"]]
         meta["documented_pct"] = round(100 * sum(1 for s in public if s["doc"]) / len(public)) if public else None
-    org_notes = []
+    org_notes: list[OrgNote] = []
     for rel, t in texts:
         if rel.endswith(".org") and rel.lower() != "readme.org":
             om = org_summary(t)
-            org_notes.append({"path": rel, "title": om.get("title") or (om["headings"][0] if om["headings"] else rel),
-                              "open": om["todo_open"], "done": om["todo_done"]})
+            headings = om.get("headings", [])
+            org_notes.append({"path": rel, "title": om.get("title") or (headings[0] if headings else rel),
+                              "open": om.get("todo_open", 0), "done": om.get("todo_done", 0)})
     org_notes.sort(key=lambda n: (-n["open"], n["path"]))
     org_open = sum(n["open"] for n in org_notes)
-    todos = []
+    todos: list[Todo] = []
     for rel, t in texts:
         if rel.endswith((".md", ".org", ".json", ".yml", ".yaml", ".xml", ".txt")) or len(todos) >= 40:
             continue
@@ -392,7 +356,7 @@ def analyze_project(path: Path) -> dict:
     # openapi files
     for rel, t in texts:
         if rel.endswith((".yml", ".yaml")) and re.search(r"^openapi:\s*['\"]?3", t[:400], re.M):
-            cur = None
+            cur: str | None = None
             for line in t.splitlines():
                 pm = re.match(r"^  (/[^\s:]*):\s*$", line)
                 if pm:
@@ -422,7 +386,7 @@ def analyze_project(path: Path) -> dict:
             common = common[:-1]
         # descend while a single child holds nearly everything (com -> ahold -> ...)
         while True:
-            kids = Counter()
+            kids: Counter[str] = Counter()
             for ps, n in parts_all:
                 if ps[: len(common)] == common and len(ps) > len(common):
                     kids[ps[len(common)]] += n
@@ -431,7 +395,7 @@ def analyze_project(path: Path) -> dict:
             else:
                 break
         root_pkg = ".".join(common)
-        sub = Counter()
+        sub: Counter[str] = Counter()
         for k, n in pkg_dirs.items():
             ps = k.split("/")
             if ps[: len(common)] == common:
@@ -443,8 +407,8 @@ def analyze_project(path: Path) -> dict:
         sub = Counter()
 
     layer_counts = Counter(c["layer"] for c in classes)
-    seen = set()
-    uniq_ep = []
+    seen: set[tuple[str, str]] = set()
+    uniq_ep: list[Endpoint] = []
     for e in endpoints:
         k = (e["method"], e["path"])
         if k not in seen:
@@ -456,13 +420,14 @@ def analyze_project(path: Path) -> dict:
         tags.add("helm-only")
 
     # ---- deep analysis: dependencies, architecture, patterns, integrations, delivery, language ----
-    jd = D.jvm_details(path, files, classes) if tags & {"kotlin", "java"} else {"imports": [], "produced": [], "consumed": [], "stereotypes": {}}
-    dependencies = []
+    jd: JvmDetails = D.jvm_details(path, files, classes) if tags & {"kotlin", "java"} else {"imports": [], "produced": [], "consumed": [], "stereotypes": {}}
+    dependencies: list[Dependency] = []
     for rel, t in texts:
         if rel.rsplit("/", 1)[-1] in ("pom.xml", "package.json", "requirements.txt", "manifest.scm", "elpaca-lock.eld", "flake.nix", "channels.scm") \
                 or rel.rsplit("/", 1)[-1].startswith("build.gradle"):
             dependencies += D.parse_deps(rel, t)
-    seen_dep, uniq_deps = set(), []
+    seen_dep: set[tuple[str, str, str]] = set()
+    uniq_deps: list[Dependency] = []
     for d in dependencies:
         k = (d["name"], d["version"], d["scope"])
         if k not in seen_dep:
@@ -472,14 +437,14 @@ def analyze_project(path: Path) -> dict:
                  and not r.endswith(("catalog-info.yaml", "mkdocs.yml")) and "catalog" not in r and "suppress" not in r and not r.startswith((".agents", ".claude", ".github/ISSUE", "docs/"))]
     externals = D.external_systems([d["name"] for d in uniq_deps], cfg_texts)
     all_dirs = {part.lower() for k in pkg_dirs for part in k.split("/")} | {d.lower() for d in dirs}
-    p_info = {"layer_counts": dict(layer_counts), "topics": sorted(topics), "endpoints": uniq_ep, "classes": classes, "tags": sorted(tags),
+    p_info: ArchInput = {"layer_counts": dict(layer_counts), "topics": sorted(topics), "endpoints": uniq_ep, "classes": classes, "tags": sorted(tags),
               "kind": detect_kind(name, tags, dict(lang_files)), "modules": modules}
     comps = D.component_graph(root_pkg, jd["imports"], module_edges)
-    architecture = {"styles": D.architecture_styles(p_info, all_dirs), "components": comps, "stereotypes": jd["stereotypes"]}
+    architecture: Architecture = {"styles": D.architecture_styles(p_info, all_dirs), "components": comps, "stereotypes": jd["stereotypes"]}
     patterns = D.design_patterns(classes, symbols, hooks)
     glossary = D.glossary_terms(texts)
 
-    return {
+    project: Project = {
         "name": name, "path": str(path), "kind": detect_kind(name, tags, dict(lang_files)), "tags": sorted(tags),
         "languages": dict(lang_loc.most_common()), "language_files": dict(lang_files),
         "total_files": len(files), "meta": meta, "root_package": root_pkg,
@@ -494,50 +459,53 @@ def analyze_project(path: Path) -> dict:
         "org_notes": org_notes[:60], "org_note_count": len(org_notes), "org_open": org_open, "todos": todos,
         "_texts": texts,
     }
+    return project
 
 
-def link_one(p: dict, names: list[str]) -> list[dict]:
+def link_one(p: Project, names: list[str]) -> list[Edge]:
     """Outgoing project references of p: one combined regex pass per file instead of one per (file, project) pair."""
     others = sorted((n for n in names if n != p["name"]), key=len, reverse=True)
     if not others:
         return []
     rx = re.compile(r"(?<![\w-])(" + "|".join(re.escape(n) for n in others) + r")(?![\w-])")
-    hits: dict[str, Counter] = defaultdict(Counter)
-    for rel, t in p["_texts"]:
+    hits: defaultdict[str, Counter[str]] = defaultdict(Counter)
+    for rel, t in p.get("_texts", []):
         for m in rx.finditer(t):
             hits[m.group(1)][rel] += 1
-    edges = []
+    edges: list[Edge] = []
     for other, c in hits.items():
         edges.append({"from": p["name"], "to": other, "weight": sum(c.values()), "evidence": [r for r, _ in c.most_common(3)]})
     return sorted(edges, key=lambda e: e["to"])
 
 
-def analyze_linked(path: Path, names: list[str]) -> dict:
+def analyze_linked(path: Path, names: list[str]) -> Project:
     """Worker entry point: analyze one project and resolve its outgoing references, dropping the bulky texts."""
     p = analyze_project(path)
     p["_edges"] = link_one(p, names)
-    p.pop("_texts", None)
+    _ = p.pop("_texts", None)
     return p
 
 
-def link_projects(projects: list[dict]) -> list[dict]:
+def link_projects(projects: list[Project]) -> list[Edge]:
     names = [p["name"] for p in projects]
-    edges = []
+    edges: list[Edge] = []
     for p in projects:
         edges += p["_edges"] if "_edges" in p else link_one(p, names)
     return edges
 
 
-def term_stats(projects: list[dict]) -> dict:
+def term_stats(projects: list[Project]) -> Terms:
     """Domain terms: counts of camelCase tokens in class names (weighted by entity-ness) + entity concepts."""
-    terms: dict[str, dict] = {}
+    terms: Terms = {}
     for p in projects:
         for c in p["classes"]:
             weight = 3 if c["layer"] in ("entity", "dto") or c["fields"] or c["values"] else 1
             for tok in split_camel(c["name"]):
                 if tok in STOP_TERMS or tok.isdigit():
                     continue
-                t = terms.setdefault(tok, {"score": 0, "projects": Counter(), "classes": []})
+                t: TermStat | None = terms.get(tok)
+                if t is None:
+                    t = terms[tok] = {"score": 0, "projects": Counter(), "classes": []}
                 t["score"] += weight
                 t["projects"][p["name"]] += 1
                 if len(t["classes"]) < 6 and c["name"] not in t["classes"]:

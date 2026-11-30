@@ -4,13 +4,15 @@ from __future__ import annotations
 import re
 from collections import Counter
 
+from .models import LispFile, OrgMeta
+
 MAX_FORM = 30_000
 SCM_DEF = re.compile(
     r"^\((define-public|define\*-public|define\*|define-syntax-rule|define-syntax|define-method|define-generic|"
-    r"define-record-type|define-class|define-inline|define-once|define-values|define)\s+\(?([^\s()\"']+)", re.M)
+    + r"define-record-type|define-class|define-inline|define-once|define-values|define)\s+\(?([^\s()\"']+)", re.M)
 EL_DEF = re.compile(
     r"^\((defun|defmacro|cl-defun|cl-defmacro|cl-defgeneric|cl-defmethod|defsubst|define-inline|defcustom|defvar|defconst|defgroup|"
-    r"defface|define-minor-mode|define-derived-mode|define-globalized-minor-mode|cl-defstruct)\s+\(?([^\s()\"']+)", re.M)
+    + r"defface|define-minor-mode|define-derived-mode|define-globalized-minor-mode|cl-defstruct)\s+\(?([^\s()\"']+)", re.M)
 NAME_CHARS = r"[^\s()\"';]+"
 
 
@@ -41,7 +43,8 @@ def form_end(text: str, start: int, limit: int = MAX_FORM) -> int:
 
 def toplevel(form: str) -> list[str]:
     """Depth-1 items of a form: atoms, strings and nested s-expressions (as text)."""
-    items, i, n = [], 1, len(form) - 1
+    items: list[str] = []
+    i, n = 1, len(form) - 1
     while i < n:
         c = form[i]
         if c.isspace():
@@ -84,7 +87,7 @@ def first_sentence(s: str) -> str:
 def comment_before(text: str, pos: int) -> str:
     """Contiguous ';' comment lines directly above pos."""
     lines = text[:pos].rstrip("\n").split("\n")
-    out = []
+    out: list[str] = []
     for ln in reversed(lines):
         s = ln.strip()
         if s.startswith(";"):
@@ -99,8 +102,12 @@ def comment_before(text: str, pos: int) -> str:
 
 
 # ------------------------------------------------------------------ Scheme
-def scheme_file(rel: str, text: str) -> dict:
-    res = {"modules": [], "symbols": [], "records": [], "imports": Counter(), "tests": 0, "own": [], "import_names": [], "hooks": 0}
+def new_lisp() -> LispFile:
+    return {"modules": [], "symbols": [], "records": [], "imports": Counter(), "tests": 0, "own": [], "import_names": [], "hooks": 0}
+
+
+def scheme_file(rel: str, text: str) -> LispFile:
+    res = new_lisp()
     exports: set[str] = set()
     for mm in re.finditer(r"^\(define-module\s+", text, re.M):
         form = text[mm.start(): form_end(text, mm.start())]
@@ -124,7 +131,7 @@ def scheme_file(rel: str, text: str) -> dict:
         form = text[m.start(): form_end(text, m.start())]
         items = toplevel(form)
         if kw == "define-record-type":
-            fields = []
+            fields: list[tuple[str, str]] = []
             for spec in items[4:]:
                 if spec.startswith("("):
                     parts = toplevel(spec)
@@ -149,8 +156,8 @@ def scheme_file(rel: str, text: str) -> dict:
 
 
 # ------------------------------------------------------------------ Emacs Lisp
-def elisp_file(rel: str, text: str) -> dict:
-    res = {"modules": [], "symbols": [], "records": [], "imports": Counter(), "tests": 0, "own": [], "import_names": [], "hooks": 0}
+def elisp_file(rel: str, text: str) -> LispFile:
+    res = new_lisp()
     hm = re.match(r"\s*;;;\s*([^\s]+\.el)\s*---\s*(.*?)(?:\s+-\*-.*)?$", text, re.M)
     feats = re.findall(r"^\(provide\s+'([^\s)]+)", text, re.M)
     base = rel.rsplit("/", 1)[-1]
@@ -187,12 +194,17 @@ def elisp_file(rel: str, text: str) -> dict:
 
 
 # ------------------------------------------------------------------ Org
-def org_summary(text: str) -> dict:
-    meta = {}
+def org_summary(text: str) -> OrgMeta:
+    meta: OrgMeta = {}
     for key in ("title", "subtitle", "author"):
         m = re.search(rf"^#\+{key}:\s*(.+)$", text, re.M | re.I)
         if m:
-            meta[key] = m.group(1).strip()
+            if key == "title":
+                meta["title"] = m.group(1).strip()
+            elif key == "subtitle":
+                meta["subtitle"] = m.group(1).strip()
+            else:
+                meta["author"] = m.group(1).strip()
     body = re.sub(r"^#\+.*$|^#.*$", "", text, flags=re.M)
     body = re.sub(r"#\+begin_\w+.*?#\+end_\w+", "", body, flags=re.S | re.I)
     para = ""
@@ -205,14 +217,14 @@ def org_summary(text: str) -> dict:
     para = re.sub(r"\[\[([^\]]+)\]\]", r"\1", para)
     para = re.sub(r"([/~=*_+])(\S[^/~=*_+]*?\S|\S)\1", r"\2", para)
     meta["summary"] = para[:400]
-    meta["headings"] = [h.strip() for h in re.findall(r"^\*{1,2}\s+(?:(?:TODO|DONE|NEXT|WAIT)\s+)?(.+?)(?:\s+:[\w:@]+:)?$", text, re.M)][:25]
+    meta["headings"] = [h.group(1).strip() for h in re.finditer(r"^\*{1,2}\s+(?:(?:TODO|DONE|NEXT|WAIT)\s+)?(.+?)(?:\s+:[\w:@]+:)?$", text, re.M)][:25]
     meta["todo_open"] = len(re.findall(r"^\*+\s+(?:TODO|NEXT|WAIT)\b", text, re.M))
     meta["todo_done"] = len(re.findall(r"^\*+\s+DONE\b", text, re.M))
     return meta
 
 
 def release_headings(text: str) -> list[str]:
-    out = []
+    out: list[str] = []
     for m in re.finditer(r"^(?:#{1,3}|\*{1,3})\s+(.*\d+\.\d+.*)$", text, re.M):
         out.append(m.group(1).strip())
         if len(out) >= 6:

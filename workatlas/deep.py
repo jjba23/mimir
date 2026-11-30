@@ -8,18 +8,35 @@ import json
 import math
 import re
 from collections import Counter, defaultdict
+from collections.abc import Callable
 from pathlib import Path
+from typing import cast
+
+from .models import (
+    Acronym, AcronymAgg, ArchInput, ArchStyle, ClassInfo, ComponentGraph, ComponentMetric, ConfigKey, ContextPair, Decision, DefinedAgg, DefinedTerm, Dependency,
+    DockerInfo, External, Glossary, HelmInfo, Insights, JvmDetails, Pattern, Project, Runtime, SharedDep, Symbol, Workflow,
+)
+from .textutil import CLASS_RE, first, kdoc_before, read
+
+
+def _all(pattern: str, text: str, flags: int = 0) -> list[str]:
+    """Group 1 of every match of a single-group pattern (typed replacement for ``re.findall``)."""
+    return [m.group(1) for m in re.finditer(pattern, text, flags)]
+
 
 # ====================================================================== dependencies
-def parse_deps(rel: str, t: str) -> list[dict]:
-    out: list[dict] = []
+def parse_deps(rel: str, t: str) -> list[Dependency]:
+    out: list[Dependency] = []
     base = rel.rsplit("/", 1)[-1]
 
-    def add(name, version="", scope="", eco=""):
+    def add(name: str, version: str = "", scope: str = "", eco: str = "") -> None:
         out.append({"name": name, "version": version, "scope": scope, "eco": eco, "file": rel})
 
     if base == "pom.xml":
-        props = dict(re.findall(r"<([\w.\-]+)>([^<$]+)</\1>", (re.search(r"<properties>(.*?)</properties>", t, re.S) or [None, ""])[1]))
+        props: dict[str, str] = {
+            pm0.group(1): pm0.group(2)
+            for pm0 in re.finditer(r"<([\w.\-]+)>([^<$]+)</\1>", first(r"<properties>(.*?)</properties>", t, flags=re.S))
+        }
         managed = [(m.start(), m.end()) for m in re.finditer(r"<dependencyManagement>.*?</dependencyManagement>", t, re.S)]
         pm = re.search(r"<parent>(.*?)</parent>", t, re.S)
         if pm:
@@ -34,21 +51,29 @@ def parse_deps(rel: str, t: str) -> list[dict]:
                 continue
             v, s = re.search(r"<version>([^<]+)", b), re.search(r"<scope>([^<]+)", b)
             ver = v.group(1) if v else ""
-            ver = re.sub(r"\$\{([^}]+)\}", lambda x: props.get(x.group(1), x.group(0)), ver)
+
+            def subst(x: re.Match[str]) -> str:
+                return props.get(x.group(1), x.group(0))
+
+            ver = re.sub(r"\$\{([^}]+)\}", subst, ver)
             scope = "managed" if any(s0 <= m.start() < e0 for s0, e0 in managed) else (s.group(1) if s else "compile")
             add(f"{g.group(1) + ':' if g else ''}{a.group(1)}", ver, scope, "maven")
     elif base.startswith("build.gradle"):
         for m in re.finditer(r"\b(implementation|api|compileOnly|runtimeOnly|testImplementation|testRuntimeOnly|kapt|annotationProcessor|developmentOnly|classpath)"
-                             r"\s*\(?\s*[\"']([\w.\-]+):([\w.\-]+)(?::([^\"'$)]+))?[\"']", t):
+                             + r"\s*\(?\s*[\"']([\w.\-]+):([\w.\-]+)(?::([^\"'$)]+))?[\"']", t):
             add(f"{m.group(2)}:{m.group(3)}", m.group(4) or "", m.group(1), "gradle")
         for m in re.finditer(r"id\s*\(?\s*[\"']([\w.\-]+)[\"']\s*\)?\s*version\s*[\"']([^\"']+)", t):
             add(m.group(1), m.group(2), "plugin", "gradle")
     elif base == "package.json":
         try:
-            j = json.loads(t)
-            for key in ("dependencies", "devDependencies", "peerDependencies"):
-                for k, v in (j.get(key) or {}).items():
-                    add(k, str(v), key.replace("Dependencies", "").replace("dependencies", "runtime") or "runtime", "npm")
+            j: object = cast(object, json.loads(t))
+            if isinstance(j, dict):
+                jd = cast(dict[str, object], j)
+                for key in ("dependencies", "devDependencies", "peerDependencies"):
+                    section: object = jd.get(key) or {}
+                    if isinstance(section, dict):
+                        for k, v in cast(dict[str, object], section).items():
+                            add(k, str(v), key.replace("Dependencies", "").replace("dependencies", "runtime") or "runtime", "npm")
         except ValueError:
             pass
     elif base == "requirements.txt":
@@ -58,8 +83,8 @@ def parse_deps(rel: str, t: str) -> list[dict]:
                 add(m.group(1), m.group(2) or "", "runtime", "pip")
     elif base == "manifest.scm":
         for blk in re.finditer(r"specifications->manifest\s*'?\(([^)]*)\)", t, re.S):
-            for s in re.findall(r'"([^"]+)"', blk.group(1)):
-                add(s, "", "guix", "guix")
+            for sm in re.finditer(r'"([^"]+)"', blk.group(1)):
+                add(sm.group(1), "", "guix", "guix")
     elif base == "elpaca-lock.eld":
         for m in re.finditer(r"^\s*\(([\w.+\-]+)\s+:", t, re.M):
             add(m.group(1), "", "locked", "elisp")
@@ -73,7 +98,7 @@ def parse_deps(rel: str, t: str) -> list[dict]:
 
 
 # ====================================================================== external systems
-SYSTEMS = [
+SYSTEMS: list[tuple[str, str]] = [
     ("MongoDB", r"mongodb|mongock|flamingock|spring\.data\.mongo"), ("Kafka", r"kafka"),
     ("Confluent Schema Registry", r"schema[._-]?registry|kafka-avro-serializer"), ("PostgreSQL", r"postgres"),
     ("Oracle DB", r"oracle|ojdbc"), ("MySQL / MariaDB", r"mysql|mariadb"), ("Redis", r"\bredis|lettuce|jedis"),
@@ -89,14 +114,14 @@ SYSTEMS = [
     ("Backstage", r"backstage"), ("Guix / Nix", r"\bguix\b|\bnix\b|flake\.nix"),
     ("OpenAPI", r"openapi|swagger|springdoc"), ("Spring Cloud / Feign", r"feign|spring-cloud"),
 ]
-NOISE_HOSTS = ("w3.org", "schemas.", "example.", "localhost", "apache.org", "shields.io", "maven.org", "xmlsoap", "json-schema.org",
+NOISE_HOSTS: tuple[str, ...] = ("w3.org", "schemas.", "example.", "localhost", "apache.org", "shields.io", "maven.org", "xmlsoap", "json-schema.org",
                "springframework.org", "spring.io", "mozilla.org", "gnu.org", "opensource.org", "creativecommons", "xmlns", "jcp.org",
                "sun.com", "eclipse.org", "wikipedia.org", "githubusercontent", "gstatic", "googleapis.com/css", "fonts.", "cdn.", "yaml.org")
 
 
-def external_systems(dep_names: list[str], cfg_texts: list[tuple[str, str]]) -> list[dict]:
+def external_systems(dep_names: list[str], cfg_texts: list[tuple[str, str]]) -> list[External]:
     hay = [(f"dependency {d}", d.lower()) for d in dep_names]
-    out = []
+    out: list[External] = []
     for label, pat in SYSTEMS:
         rx = re.compile(pat, re.I)
         ev = next((src for src, h in hay if rx.search(h)), None)
@@ -108,21 +133,21 @@ def external_systems(dep_names: list[str], cfg_texts: list[tuple[str, str]]) -> 
 
 
 def outbound_hosts(texts: list[tuple[str, str]], limit: int = 15) -> list[tuple[str, int]]:
-    c: Counter = Counter()
+    c: Counter[str] = Counter()
     for rel, t in texts:
         if rel.endswith((".md", ".org", ".texi", ".txt", ".json", ".xml", ".lock")):
             continue
-        for h in re.findall(r"https?://([A-Za-z0-9][A-Za-z0-9.\-]*\.[A-Za-z]{2,})", t):
-            h = h.lower().rstrip(".")
+        for hm in re.finditer(r"https?://([A-Za-z0-9][A-Za-z0-9.\-]*\.[A-Za-z]{2,})", t):
+            h = hm.group(1).lower().rstrip(".")
             if not any(n in h for n in NOISE_HOSTS):
                 c[h] += 1
     return c.most_common(limit)
 
 
-def env_and_config(texts: list[tuple[str, str]]) -> list[dict]:
-    seen: dict[str, dict] = {}
+def env_and_config(texts: list[tuple[str, str]]) -> list[ConfigKey]:
+    seen: dict[str, ConfigKey] = {}
 
-    def add(key, kind, rel):
+    def add(key: str, kind: str, rel: str) -> None:
         if key not in seen and len(seen) < 120:
             seen[key] = {"key": key, "kind": kind, "file": rel}
     for rel, t in texts:
@@ -142,7 +167,7 @@ def env_and_config(texts: list[tuple[str, str]]) -> list[dict]:
 
 
 # ====================================================================== JVM details
-STEREOTYPES = ["RestController", "Controller", "Service", "Component", "Repository", "Configuration", "Entity", "Document", "KafkaListener",
+STEREOTYPES: list[str] = ["RestController", "Controller", "Service", "Component", "Repository", "Configuration", "Entity", "Document", "KafkaListener",
                "Scheduled", "FeignClient", "Bean", "ControllerAdvice", "EnableScheduling", "SpringBootApplication", "ConfigurationProperties"]
 KT_FUN = re.compile(r"^[ \t]*((?:(?:public|private|protected|internal|override|suspend|inline|open|abstract|operator|infix)\s+)*)fun\s+(?:<[^>\n]*>\s*)?(?:[\w.<>?, ]+\.)?(\w+)\s*\(", re.M)
 JAVA_METHOD = re.compile(r"^[ \t]*public\s+(?:static\s+)?(?:final\s+)?(?:synchronized\s+)?[\w<>\[\], ?.]+\s+(\w+)\s*\(", re.M)
@@ -151,6 +176,10 @@ JAVA_METHOD = re.compile(r"^[ \t]*public\s+(?:static\s+)?(?:final\s+)?(?:synchro
 def _supers(header: str, kotlin: bool) -> list[str]:
     header = header.split("{")[0]
     names: list[str] = []
+
+    def caps(txt: str) -> list[str]:
+        return _all(r"\b([A-Z]\w*)\b", txt)
+
     if kotlin:
         i = header.find("(")
         rest = header
@@ -166,65 +195,68 @@ def _supers(header: str, kotlin: bool) -> list[str]:
         m = re.search(r":\s*(.+)", rest, re.S)
         if m:
             txt = re.sub(r"\([^()]*\)", "", m.group(1))
-            names = re.findall(r"\b([A-Z]\w*)\b", re.sub(r"<[^<>]*>", "", txt))
+            names = caps(re.sub(r"<[^<>]*>", "", txt))
     else:
         for kw in ("extends", "implements"):
             m = re.search(kw + r"\s+([\w<>.,\s?]+?)(?=\s+(?:implements|extends|permits)\b|\s*\{|$)", header, re.S)
             if m:
-                names += re.findall(r"\b([A-Z]\w*)\b", re.sub(r"<[^<>]*>", "", m.group(1)))
+                names += caps(re.sub(r"<[^<>]*>", "", m.group(1)))
     return list(dict.fromkeys(names))[:6]
 
 
-def jvm_details(path: Path, files: list[Path], classes: list[dict]) -> dict:
-    from . import analyze as A
-    by_key = {(c["path"], c["name"]): c for c in classes}
+def jvm_details(path: Path, files: list[Path], classes: list[ClassInfo]) -> JvmDetails:
+    by_key: dict[tuple[str, str], ClassInfo] = {(c["path"], c["name"]): c for c in classes}
     imports_by_file: list[tuple[str, str, list[str]]] = []
-    produced, consumed, stereo = set(), set(), Counter()
+    produced: set[str] = set()
+    consumed: set[str] = set()
+    stereo: Counter[str] = Counter()
     for p in files:
         if p.suffix not in (".kt", ".java"):
             continue
         rel = str(p.relative_to(path))
         if "/test/" in rel or "src/test" in rel:
             continue
-        text = A.read(p)
+        text = read(p)
         if not text:
             continue
         kotlin = p.suffix == ".kt"
         pk = re.search(r"^package\s+([\w.]+)", text, re.M)
-        imports_by_file.append((rel, pk.group(1) if pk else "", re.findall(r"^import\s+([\w.]+)", text, re.M)))
-        for a in re.findall(r"^[ \t]*@(\w+)", text, re.M):
+        imports_by_file.append((rel, pk.group(1) if pk else "", _all(r"^import\s+([\w.]+)", text, re.M)))
+        for a in _all(r"^[ \t]*@(\w+)", text, re.M):
             if a in STEREOTYPES:
                 stereo[a] += 1
         for m in re.finditer(r"@KafkaListener\([^)]*?topics?\s*=\s*\[?\s*\"([^\"$]+)\"", text):
             consumed.add(m.group(1))
         for m in re.finditer(r"(?:kafkaTemplate|template|producer)\w*\.send\(\s*\"([^\"$]+)\"", text, re.I):
             produced.add(m.group(1))
-        spans = []
-        for cm in A.CLASS_RE.finditer(text):
+        spans: list[tuple[int, list[tuple[str, str]]]] = []
+        for cm in CLASS_RE.finditer(text):
             c = by_key.get((rel, cm.group(3)))
             if not c:
                 continue
             c["supers"] = _supers(text[cm.end(): cm.end() + 500], kotlin)
             above = text[max(0, cm.start() - 400): cm.start()].splitlines()[-6:]
-            c["annotations"] = sorted({a for ln in above for a in re.findall(r"@(\w+)", ln)})[:6]
-            c["methods"] = []
-            spans.append((cm.start(), c))
+            c["annotations"] = sorted({a for ln in above for a in _all(r"@(\w+)", ln)})[:6]
+            methods: list[tuple[str, str]] = []
+            c["methods"] = methods
+            spans.append((cm.start(), methods))
         if spans:
             rx = KT_FUN if kotlin else JAVA_METHOD
             for mm in rx.finditer(text):
                 if kotlin and "private" in mm.group(1):
                     continue
-                owner = None
-                for pos, c in spans:
+                owner: list[tuple[str, str]] | None = None
+                for pos, methods_of in spans:
                     if pos < mm.start():
-                        owner = c
-                if owner is not None and len(owner["methods"]) < 20:
-                    owner["methods"].append((mm.group(2 if kotlin else 1), A.kdoc_before(text, mm.start())))
+                        owner = methods_of
+                if owner is not None and len(owner) < 20:
+                    owner.append((mm.group(2 if kotlin else 1), kdoc_before(text, mm.start())))
     return {"imports": imports_by_file, "produced": sorted(produced), "consumed": sorted(consumed), "stereotypes": dict(stereo)}
 
 
 # ====================================================================== design patterns
-PATTERN_RULES = [
+PatternRule = Callable[[str, ClassInfo], bool]
+PATTERN_RULES: list[tuple[str, PatternRule]] = [
     ("Factory", lambda n, c: n.endswith("Factory")), ("Builder", lambda n, c: n.endswith("Builder")),
     ("Strategy / Policy", lambda n, c: n.endswith(("Strategy", "Policy"))), ("Observer / Listener", lambda n, c: n.endswith(("Listener", "Observer", "Subscriber"))),
     ("Adapter / Port", lambda n, c: n.endswith(("Adapter", "Port", "Gateway", "Client"))), ("Decorator / Wrapper", lambda n, c: n.endswith(("Decorator", "Wrapper"))),
@@ -239,7 +271,7 @@ PATTERN_RULES = [
 ]
 
 
-def design_patterns(classes: list[dict], symbols: list[dict], hooks: int) -> list[dict]:
+def design_patterns(classes: list[ClassInfo], symbols: list[Symbol], hooks: int) -> list[Pattern]:
     found: dict[str, list[str]] = defaultdict(list)
     for c in classes:
         for label, fn in PATTERN_RULES:
@@ -261,20 +293,30 @@ def design_patterns(classes: list[dict], symbols: list[dict], hooks: int) -> lis
 
 # ====================================================================== architecture
 def tarjan(graph: dict[str, set[str]]) -> list[list[str]]:
-    idx, low, on, st, out, counter = {}, {}, set(), [], [], [0]
+    idx: dict[str, int] = {}
+    low: dict[str, int] = {}
+    on: set[str] = set()
+    st: list[str] = []
+    out: list[list[str]] = []
+    counter: list[int] = [0]
 
-    def strong(v):
-        idx[v] = low[v] = counter[0]; counter[0] += 1
-        st.append(v); on.add(v)
+    def strong(v: str) -> None:
+        idx[v] = low[v] = counter[0]
+        counter[0] += 1
+        st.append(v)
+        on.add(v)
         for w in graph.get(v, ()):
             if w not in idx:
-                strong(w); low[v] = min(low[v], low[w])
+                strong(w)
+                low[v] = min(low[v], low[w])
             elif w in on:
                 low[v] = min(low[v], idx[w])
         if low[v] == idx[v]:
-            comp = []
+            comp: list[str] = []
             while True:
-                w = st.pop(); on.discard(w); comp.append(w)
+                w = st.pop()
+                on.discard(w)
+                comp.append(w)
                 if w == v:
                     break
             if len(comp) > 1:
@@ -291,9 +333,9 @@ def tarjan(graph: dict[str, set[str]]) -> list[list[str]]:
     return out
 
 
-def component_graph(root_pkg: str, imports_by_file: list[tuple[str, str, list[str]]], module_edges: list[tuple[str, str]]) -> dict:
-    edges: Counter = Counter()
-    nodes: Counter = Counter()
+def component_graph(root_pkg: str, imports_by_file: list[tuple[str, str, list[str]]], module_edges: list[tuple[str, str]]) -> ComponentGraph:
+    edges: Counter[tuple[str, str]] = Counter()
+    nodes: Counter[str] = Counter()
     if imports_by_file and root_pkg:
         def comp(pkg: str) -> str | None:
             if pkg == root_pkg:
@@ -301,7 +343,7 @@ def component_graph(root_pkg: str, imports_by_file: list[tuple[str, str, list[st
             if pkg.startswith(root_pkg + "."):
                 return pkg[len(root_pkg) + 1:].split(".")[0]
             return None
-        for rel, pkg, imps in imports_by_file:
+        for _rel, pkg, imps in imports_by_file:
             a = comp(pkg)
             if a is None:
                 continue
@@ -318,11 +360,12 @@ def component_graph(root_pkg: str, imports_by_file: list[tuple[str, str, list[st
     graph: dict[str, set[str]] = defaultdict(set)
     for (a, b) in edges:
         graph[a].add(b)
-    fan_in, fan_out = Counter(), Counter()
+    fan_in: Counter[str] = Counter()
+    fan_out: Counter[str] = Counter()
     for (a, b), n in edges.items():
         fan_out[a] += 1
         fan_in[b] += 1
-    metrics = []
+    metrics: list[ComponentMetric] = []
     for n in set(nodes) | set(fan_in) | set(fan_out):
         ca, ce = fan_in[n], fan_out[n]
         metrics.append({"component": n, "fan_in": ca, "fan_out": ce, "instability": round(ce / (ca + ce), 2) if ca + ce else 0.0, "files": nodes.get(n, 0)})
@@ -331,8 +374,8 @@ def component_graph(root_pkg: str, imports_by_file: list[tuple[str, str, list[st
             "cycles": tarjan(graph)[:10]}
 
 
-def architecture_styles(p: dict, dirs_all: set[str]) -> list[dict]:
-    st = []
+def architecture_styles(p: ArchInput, dirs_all: set[str]) -> list[ArchStyle]:
+    st: list[ArchStyle] = []
     lc = p["layer_counts"]
     hexa = dirs_all & {"port", "ports", "adapter", "adapters", "domain", "application", "infrastructure", "infra", "core", "usecase", "usecases"}
     if len(hexa) >= 3:
@@ -366,22 +409,26 @@ def architecture_styles(p: dict, dirs_all: set[str]) -> list[dict]:
 
 
 # ====================================================================== delivery / runtime
-def runtime_info(texts: list[tuple[str, str]]) -> dict:
-    wf, docker, helm, tf, k8s = [], [], [], Counter(), Counter()
+def runtime_info(texts: list[tuple[str, str]]) -> Runtime:
+    wf: list[Workflow] = []
+    docker: list[DockerInfo] = []
+    helm: list[HelmInfo] = []
+    tf: Counter[str] = Counter()
+    k8s: Counter[str] = Counter()
     for rel, t in texts:
         base = rel.rsplit("/", 1)[-1]
         if ".github/workflows/" in rel and rel.endswith((".yml", ".yaml")):
             on = re.search(r"^on:\s*(.*?)(?=^\S)", t + "\nx", re.M | re.S)
-            trig = sorted(set(re.findall(r"\b(push|pull_request|workflow_dispatch|schedule|workflow_call|release|pull_request_target)\b", on.group(1) if on else "")))
-            jobs = re.findall(r"^  ([\w\-]+):\s*$", (re.search(r"^jobs:\s*\n(.*)", t, re.M | re.S) or [None, ""])[1], re.M)
-            wf.append({"file": rel, "name": (re.search(r"^name:\s*(.+)$", t, re.M) or [None, base])[1].strip("\"'"),
-                       "triggers": trig, "jobs": jobs[:12], "uses": sorted(u for u in set(re.findall(r"uses:\s*([^\s@]+)", t)) if "/" in u)[:10]})
+            trig = sorted(set(_all(r"\b(push|pull_request|workflow_dispatch|schedule|workflow_call|release|pull_request_target)\b", on.group(1) if on else "")))
+            jobs = _all(r"^  ([\w\-]+):\s*$", first(r"^jobs:\s*\n(.*)", t, "", re.M | re.S), re.M)
+            wf.append({"file": rel, "name": first(r"^name:\s*(.+)$", t, base, re.M).strip("\"'"),
+                       "triggers": trig, "jobs": jobs[:12], "uses": sorted(u for u in set(_all(r"uses:\s*([^\s@]+)", t)) if "/" in u)[:10]})
         elif base == "Dockerfile" or base.startswith("Dockerfile."):
-            docker.append({"file": rel, "from": re.findall(r"^FROM\s+(\S+)", t, re.M), "expose": re.findall(r"^EXPOSE\s+(.+)$", t, re.M),
-                           "entry": (re.search(r"^(?:ENTRYPOINT|CMD)\s+(.+)$", t, re.M) or [None, ""])[1][:100]})
+            docker.append({"file": rel, "from": _all(r"^FROM\s+(\S+)", t, re.M), "expose": _all(r"^EXPOSE\s+(.+)$", t, re.M),
+                           "entry": first(r"^(?:ENTRYPOINT|CMD)\s+(.+)$", t, "", re.M)[:100]})
         elif base == "Chart.yaml":
-            helm.append({"file": rel, "name": (re.search(r"^name:\s*(\S+)", t, re.M) or [None, ""])[1], "version": (re.search(r"^version:\s*(\S+)", t, re.M) or [None, ""])[1],
-                         "deps": re.findall(r"^\s*-\s*name:\s*(\S+)", t, re.M)[:8]})
+            helm.append({"file": rel, "name": first(r"^name:\s*(\S+)", t, "", re.M), "version": first(r"^version:\s*(\S+)", t, "", re.M),
+                         "deps": _all(r"^\s*-\s*name:\s*(\S+)", t, re.M)[:8]})
         elif base.endswith(".tf"):
             for m in re.finditer(r'^resource\s+"([\w]+)"', t, re.M):
                 tf[m.group(1)] += 1
@@ -390,17 +437,32 @@ def runtime_info(texts: list[tuple[str, str]]) -> dict:
         elif rel.endswith((".yml", ".yaml")) and re.search(r"^apiVersion:", t, re.M):
             for m in re.finditer(r"^kind:\s*(\w+)", t, re.M):
                 k8s[m.group(1)] += 1
-    return {k: v for k, v in {"workflows": wf, "docker": docker, "helm": helm, "terraform": dict(tf.most_common(25)), "kubernetes": dict(k8s.most_common(15))}.items() if v}
+    rt: Runtime = {}
+    if wf:
+        rt["workflows"] = wf
+    if docker:
+        rt["docker"] = docker
+    if helm:
+        rt["helm"] = helm
+    if tf:
+        rt["terraform"] = dict(tf.most_common(25))
+    if k8s:
+        rt["kubernetes"] = dict(k8s.most_common(15))
+    return rt
 
 
-def decisions(texts: list[tuple[str, str]]) -> list[dict]:
-    out = []
+def decisions(texts: list[tuple[str, str]]) -> list[Decision]:
+    out: list[Decision] = []
     for rel, t in texts:
         if re.search(r"(^|/)(adr|adrs|decisions?)/", rel, re.I) and rel.endswith((".md", ".org")):
-            title = (re.search(r"^(?:#|\*)\s+(.+)$", t, re.M) or [None, rel])[1].strip()
+            title = first(r"^(?:#|\*)\s+(.+)$", t, rel, re.M).strip()
             st = re.search(r"(?im)^\W*status\W*[:\n ]+\W*(\w+)", t)
             out.append({"file": rel, "title": title[:120], "status": st.group(1) if st else ""})
-    return sorted(out, key=lambda d: d["file"])[:40]
+    return sorted(out, key=_decision_file)[:40]
+
+
+def _decision_file(d: Decision) -> str:
+    return d["file"]
 
 
 # ====================================================================== domain language
@@ -411,28 +473,30 @@ def _initials_ok(abbr: str, expansion: str) -> bool:
     return len(a) >= 2 and (a == ini or (len(a) <= len(ini) + 1 and sum(ch in ini for ch in a) >= len(a) - 1 and a[0] == ini[0]))
 
 
-def glossary_terms(texts: list[tuple[str, str]]) -> dict:
-    acr: dict[str, dict] = {}
-    defs: dict[str, dict] = {}
+def glossary_terms(texts: list[tuple[str, str]]) -> Glossary:
+    acr: dict[str, tuple[str, str]] = {}
+    defs: dict[str, tuple[str, str]] = {}
     for rel, t in texts:
         if not rel.endswith((".md", ".org", ".texi", ".txt")):
             continue
         body = re.sub(r"```.*?```|#\+begin_src.*?#\+end_src", "", t, flags=re.S | re.I)
         for m in re.finditer(r"\b([A-Z][A-Za-z]+(?:[ \-][A-Za-z]+){1,5})\s+\(([A-Z][A-Z0-9]{1,7})s?\)", body):
             if _initials_ok(m.group(2), m.group(1)):
-                acr.setdefault(m.group(2), {"expansion": m.group(1), "file": rel})
+                _ = acr.setdefault(m.group(2), (m.group(1), rel))
         for m in re.finditer(r"\b([A-Z][A-Z0-9]{1,7})\s+\(([A-Za-z][\w \-/]{4,60})\)", body):
             if _initials_ok(m.group(1), m.group(2)):
-                acr.setdefault(m.group(1), {"expansion": m.group(2), "file": rel})
+                _ = acr.setdefault(m.group(1), (m.group(2), rel))
         for m in re.finditer(r"(?m)^\s*[-*+]\s+\*\*([^*\n]{2,40})\*\*\s*(?:[:—–]|-{1,2})\s*(.{10,240})$", body):
-            defs.setdefault(m.group(1).strip(), {"definition": m.group(2).strip(), "file": rel})
+            _ = defs.setdefault(m.group(1).strip(), (m.group(2).strip(), rel))
         for m in re.finditer(r"(?m)^\s*[-+]\s+([^:\n\[\]]{2,40}?)\s+::\s+(.{10,240})$", body):
-            defs.setdefault(m.group(1).strip("/~=* "), {"definition": m.group(2).strip(), "file": rel})
+            _ = defs.setdefault(m.group(1).strip("/~=* "), (m.group(2).strip(), rel))
         if re.search(r"(?i)glossary|terminology|vocabulary|concepts", rel):
             for m in re.finditer(r"(?m)^\|\s*\**([^|*\n]{2,40})\**\s*\|\s*([^|\n]{10,240})\|", body):
                 if not set(m.group(1)) <= set("-: "):
-                    defs.setdefault(m.group(1).strip(), {"definition": m.group(2).strip(), "file": rel})
-    return {"acronyms": [{"abbr": k, **v} for k, v in sorted(acr.items())][:60], "defined": [{"term": k, **v} for k, v in sorted(defs.items())][:80]}
+                    _ = defs.setdefault(m.group(1).strip(), (m.group(2).strip(), rel))
+    acronyms: list[Acronym] = [{"abbr": k, "expansion": e, "file": f} for k, (e, f) in sorted(acr.items())]
+    defined: list[DefinedTerm] = [{"term": k, "definition": d, "file": f} for k, (d, f) in sorted(defs.items())]
+    return {"acronyms": acronyms[:60], "defined": defined[:80]}
 
 
 STOP = set("""the and for with that this from are was were will have has had not but you your can all any one use used using when what which their there they them
@@ -442,29 +506,29 @@ file files project projects code code the true false nil default example example
 
 
 def keyword_counts(texts: list[tuple[str, str]], limit: int = 80) -> dict[str, int]:
-    c: Counter = Counter()
+    c: Counter[str] = Counter()
     for rel, t in texts:
         if not rel.endswith((".md", ".org", ".texi", ".txt")):
             continue
         body = re.sub(r"```.*?```|#\+begin_src.*?#\+end_src|https?://\S+|\[\[[^\]]*\]\]", " ", t, flags=re.S | re.I)
-        for w in re.findall(r"[A-Za-z][a-z]{3,}", body):
-            w = w.lower()
+        for wm in re.finditer(r"[A-Za-z][a-z]{3,}", body):
+            w = wm.group(0).lower()
             if w not in STOP:
                 c[w] += 1
     return dict(c.most_common(limit))
 
 
 # ====================================================================== cross-project insights
-def insights(projects: list[dict]) -> dict:
+def insights(projects: list[Project]) -> Insights:
     n = max(len(projects), 1)
     # shared dependencies and version drift
-    dep_map: dict[str, dict[str, set]] = defaultdict(lambda: defaultdict(set))
+    dep_map: defaultdict[str, defaultdict[str, set[str]]] = defaultdict(lambda: defaultdict(set))
     for p in projects:
         for d in p.get("dependencies", []):
             if d["scope"] in ("managed",):
                 continue
             dep_map[d["name"]][p["name"]].add(d["version"] or "-")
-    shared = []
+    shared: list[SharedDep] = []
     for name, pv in dep_map.items():
         if len(pv) >= 2:
             versions = {v for vs in pv.values() for v in vs if v != "-"}
@@ -476,36 +540,36 @@ def insights(projects: list[dict]) -> dict:
         for e in p.get("externals", []):
             ext[e["system"]].append(p["name"])
     # patterns
-    pat: dict[str, Counter] = defaultdict(Counter)
+    pat: defaultdict[str, Counter[str]] = defaultdict(Counter)
     for p in projects:
         for d in p.get("patterns", []):
             pat[d["pattern"]][p["name"]] = d["count"]
     # style table
-    styles = {p["name"]: [s["style"] for s in p.get("architecture", {}).get("styles", [])] for p in projects}
+    styles = {p["name"]: [s["style"] for s in p["architecture"]["styles"]] for p in projects}
     # concept sharing (context map)
-    cmap: Counter = Counter()
-    owners: dict[str, set] = defaultdict(set)
+    cmap: Counter[tuple[str, str]] = Counter()
+    owners: defaultdict[str, set[str]] = defaultdict(set)
     for p in projects:
         for c in p["classes"]:
             if c["layer"] in ("entity", "dto") or c["fields"] or c["values"]:
                 owners[c["name"]].add(p["name"])
     for name, ps in owners.items():
-        ps = sorted(ps)
-        for i in range(len(ps)):
-            for j in range(i + 1, len(ps)):
-                cmap[(ps[i], ps[j])] += 1
-    context = [{"a": a, "b": b, "shared": k} for (a, b), k in cmap.most_common(40) if k >= 2]
+        ps_sorted = sorted(ps)
+        for i in range(len(ps_sorted)):
+            for j in range(i + 1, len(ps_sorted)):
+                cmap[(ps_sorted[i], ps_sorted[j])] += 1
+    context: list[ContextPair] = [{"a": a, "b": b, "shared": k} for (a, b), k in cmap.most_common(40) if k >= 2]
     # tf-idf keywords per project
-    df: Counter = Counter()
+    df: Counter[str] = Counter()
     for p in projects:
         df.update(p.get("keywords", {}).keys())
-    kw = {}
+    kw: dict[str, list[str]] = {}
     for p in projects:
         sc = {w: c * math.log((n + 1) / (df[w] + 0.5)) for w, c in p.get("keywords", {}).items()}
         kw[p["name"]] = [w for w, _ in sorted(sc.items(), key=lambda kv: -kv[1])[:12]]
     # acronyms and defined terms merged
-    acr: dict[str, dict] = {}
-    defs: dict[str, dict] = {}
+    acr: dict[str, AcronymAgg] = {}
+    defs: dict[str, DefinedAgg] = {}
     for p in projects:
         for a in p.get("acronyms", []):
             e = acr.setdefault(a["abbr"], {"expansions": Counter(), "projects": set()})
@@ -515,18 +579,20 @@ def insights(projects: list[dict]) -> dict:
             e = defs.setdefault(d["term"], {"definition": d["definition"], "projects": set()})
             e["projects"].add(p["name"])
     # concept graph (inheritance + field references) over entity-like classes across projects
-    nodes, edges = {}, set()
+    nodes: dict[str, ClassInfo] = {}
+    edges: set[tuple[str, str, str]] = set()
     for p in projects:
         names = {c["name"] for c in p["classes"]}
         for c in p["classes"]:
             if c["layer"] in ("entity", "dto") or c["fields"] or c["values"] or "sealed" in c["kind"]:
                 nodes[c["name"]] = c
                 for _, t in c["fields"]:
-                    for ref in re.findall(r"[A-Z]\w+", t):
+                    for ref in _all(r"([A-Z]\w+)", t):
                         if ref in names and ref != c["name"]:
                             edges.add((c["name"], ref, "has"))
             for s in c.get("supers", []):
                 if s in names and s != c["name"]:
                     edges.add((s, c["name"], "isa"))
-    return {"shared_deps": shared, "externals": dict(ext), "patterns": {k: dict(v) for k, v in pat.items()}, "styles": styles,
+    ins: Insights = {"shared_deps": shared, "externals": dict(ext), "patterns": {k: dict(v) for k, v in pat.items()}, "styles": styles,
             "context": context, "keywords": kw, "acronyms": acr, "defined": defs, "concept_edges": sorted(edges)}
+    return ins

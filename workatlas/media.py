@@ -5,8 +5,10 @@ import html
 import shutil
 import subprocess
 import tempfile
+from collections.abc import Sequence
 from pathlib import Path
 
+from .models import Edge, Project, Terms
 from .render import KIND_LABEL, concepts, loc_total, svg_language_bar, svg_system
 
 CHROME_CANDIDATES = [
@@ -34,30 +36,33 @@ def available() -> bool:
 
 def shot(chrome: str, html_text: str, png: Path, tmp: Path) -> None:
     f = tmp / (png.stem + ".html")
-    f.write_text(html_text)
-    subprocess.run([chrome, "--headless=new", "--disable-gpu", "--hide-scrollbars", "--window-size=1280,720", f"--user-data-dir={tmp / 'profile'}",
+    _ = f.write_text(html_text)
+    _ = subprocess.run([chrome, "--headless=new", "--disable-gpu", "--hide-scrollbars", "--window-size=1280,720", f"--user-data-dir={tmp / 'profile'}",
                     f"--screenshot={png}", f.as_uri()], capture_output=True, timeout=60)
 
 
 def make_video(slides: list[tuple[str, float]], out: Path, chrome: str) -> bool:
     with tempfile.TemporaryDirectory() as t:
         tmp = Path(t)
-        lines = []
+        lines: list[str] = []
+        png: Path | None = None
         for i, (body, dur) in enumerate(slides):
             png = tmp / f"s{i:02d}.png"
             shot(chrome, SLIDE.format(body=body), png, tmp)
             if not png.exists():
                 return False
             lines.append(f"file '{png}'\nduration {dur}")
+        if png is None:
+            return False
         lines.append(f"file '{png}'")
-        (tmp / "list.txt").write_text("\n".join(lines))
+        _ = (tmp / "list.txt").write_text("\n".join(lines))
         out.parent.mkdir(parents=True, exist_ok=True)
         r = subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-f", "concat", "-safe", "0", "-i", str(tmp / "list.txt"),
                             "-vf", "fps=25,format=yuv420p", "-c:v", "libx264", str(out)], capture_output=True)
         return r.returncode == 0
 
 
-def project_slides(p: dict) -> list[tuple[str, float]]:
+def project_slides(p: Project) -> list[tuple[str, float]]:
     e = html.escape
     desc = e((p["meta"].get("description") or p["meta"].get("readme_summary") or "")[:260])
     s1 = (f"<h1>{e(p['name'])}</h1><h2>{KIND_LABEL[p['kind']]}</h2><p>{desc}</p>"
@@ -74,7 +79,7 @@ def project_slides(p: dict) -> list[tuple[str, float]]:
         extra += "<p>Kafka: " + e(", ".join(p["topics"][:4])) + "</p>"
     if p["collections"]:
         extra += "<p>MongoDB: " + e(", ".join(p["collections"][:4])) + "</p>"
-    slides = [(s1, 5.0), (s2, 5.0)]
+    slides: list[tuple[str, float]] = [(s1, 5.0), (s2, 5.0)]
     if s3:
         slides.append((s3, 7.0))
     if extra:
@@ -82,7 +87,7 @@ def project_slides(p: dict) -> list[tuple[str, float]]:
     return slides
 
 
-def overview_slides(projects, edges, terms) -> list[tuple[str, float]]:
+def overview_slides(projects: list[Project], edges: list[Edge], terms: Terms) -> list[tuple[str, float]]:
     top = sorted(terms.items(), key=lambda kv: -kv[1]["score"])[:14]
     chips = "".join(f"<span class=k>{html.escape(t)}</span>" for t, _ in top)
     kinds = "".join(f"<li>{KIND_LABEL[k]}: {sum(1 for p in projects if p['kind'] == k)}</li>"
@@ -94,13 +99,16 @@ def overview_slides(projects, edges, terms) -> list[tuple[str, float]]:
     ]
 
 
-def render_videos(projects, edges, terms, out: Path, jobs: int = 4) -> int:
+def render_videos(projects: list[Project], edges: list[Edge], terms: Terms, out: Path, jobs: int = 4) -> int:
     chrome = find_chrome()
-    if not available():
+    if chrome is None or not available():
         return 0
     from concurrent.futures import ThreadPoolExecutor
-    tasks = [(overview_slides(projects, edges, terms), out / "videos" / "overview.mp4")]
+    tasks: list[tuple[Sequence[tuple[str, float]], Path]] = [(overview_slides(projects, edges, terms), out / "videos" / "overview.mp4")]
     tasks += [(project_slides(p), out / "videos" / f"{p['name']}.mp4") for p in projects]
     # each task is a series of Chrome/ffmpeg subprocesses, so threads parallelise well; Chrome is heavy, so cap the pool
     with ThreadPoolExecutor(max_workers=max(1, min(jobs, 4))) as ex:
-        return sum(ex.map(lambda t: bool(make_video(t[0], t[1], chrome)), tasks))
+        def run(t: tuple[Sequence[tuple[str, float]], Path]) -> bool:
+            return make_video(list(t[0]), t[1], chrome)
+
+        return sum(ex.map(run, tasks))

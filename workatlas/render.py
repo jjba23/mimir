@@ -8,14 +8,18 @@ import shutil
 import subprocess
 from collections import Counter, defaultdict
 from datetime import datetime
+from collections.abc import Callable, Sequence
 from pathlib import Path
+from re import Match
 
-PALETTE = ["#6366f1", "#f59e0b", "#10b981", "#ef4444", "#06b6d4", "#a855f7", "#84cc16", "#f97316", "#64748b", "#ec4899"]
-KIND_COLOR = {"app": "#6366f1", "infra": "#f59e0b", "docs": "#10b981", "test": "#ef4444", "tooling": "#06b6d4", "other": "#64748b"}
-KIND_LABEL = {"app": "Application / service", "infra": "Infrastructure", "docs": "Docs & runbooks",
+from .models import ClassInfo, Edge, Insights, Project, Terms
+
+PALETTE: list[str] = ["#6366f1", "#f59e0b", "#10b981", "#ef4444", "#06b6d4", "#a855f7", "#84cc16", "#f97316", "#64748b", "#ec4899"]
+KIND_COLOR: dict[str, str] = {"app": "#6366f1", "infra": "#f59e0b", "docs": "#10b981", "test": "#ef4444", "tooling": "#06b6d4", "other": "#64748b"}
+KIND_LABEL: dict[str, str] = {"app": "Application / service", "infra": "Infrastructure", "docs": "Docs & runbooks",
               "test": "Test automation", "tooling": "Tooling & templates", "other": "Other"}
-LAYER_ORDER = ["entry", "service", "rules", "mapping", "persistence"]
-LAYER_LABEL = {"entry": "Entry points (controllers, handlers, listeners, schedulers)", "service": "Services",
+LAYER_ORDER: list[str] = ["entry", "service", "rules", "mapping", "persistence"]
+LAYER_LABEL: dict[str, str] = {"entry": "Entry points (controllers, handlers, listeners, schedulers)", "service": "Services",
                "rules": "Rules & validation", "mapping": "Mappers & converters",
                "persistence": "Repositories", "entity": "Entities / models", "config": "Configuration"}
 
@@ -28,14 +32,18 @@ def esc_label(s: str) -> str:
     return s.replace('"', "'")
 
 
-def loc_total(p: dict) -> int:
+def loc_total(p: Project) -> int:
     return sum(v for k, v in p["languages"].items() if k not in ("JSON", "Markdown", "XML", "HTML", "CSS", "Org", "Texinfo"))
 
 
-def concepts(p: dict, limit: int = 30) -> list[dict]:
+def concepts(p: Project, limit: int = 30) -> list[ClassInfo]:
     cs = [c for c in p["classes"] if c["layer"] in ("entity", "dto") or c["values"] or (c["fields"] and "data" in c["kind"])]
-    cs.sort(key=lambda c: (not c["doc"], -len(c["fields"]) - len(c["values"])))
-    seen, out = set(), []
+    def rank(c: ClassInfo) -> tuple[bool, int]:
+        return (not c["doc"], -len(c["fields"]) - len(c["values"]))
+
+    cs.sort(key=rank)
+    seen: set[str] = set()
+    out: list[ClassInfo] = []
     for c in cs:
         if c["name"] not in seen:
             seen.add(c["name"])
@@ -44,15 +52,17 @@ def concepts(p: dict, limit: int = 30) -> list[dict]:
 
 
 # ------------------------------------------------------------------ SVG
-def svg_language_bar(p: dict) -> str:
+def svg_language_bar(p: Project) -> str:
     langs = [(k, v) for k, v in p["languages"].items() if v > 0][:8]
     total = sum(v for _, v in langs) or 1
-    w, x, bars, legend = 760, 0.0, [], []
+    w, x = 760, 0.0
+    bars: list[str] = []
+    legend: list[str] = []
     for i, (k, v) in enumerate(langs):
         seg = w * v / total
         bars.append(f'<rect x="{x:.1f}" y="10" width="{seg:.1f}" height="22" fill="{PALETTE[i % 10]}"/>')
         x += seg
-        legend.append(f'<g transform="translate({(i % 4) * 190},{58 + (i // 4) * 22})"><rect width="12" height="12" fill="{PALETTE[i % 10]}" rx="2"/>'
+        legend.append(f'<g transform="translate({(i % 4) * 190},{58 + (i // 4) * 22})"><rect width="12" height="12" fill="{PALETTE[i % 10]}" rx="2"/>' +
                       f'<text x="18" y="11" font-size="12" fill="#888">{html.escape(k)} {100 * v / total:.0f}% ({v:,})</text></g>')
     h = 64 + ((len(langs) + 3) // 4) * 22
     return (f'<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}" font-family="-apple-system,Helvetica,Arial,sans-serif">'
@@ -60,18 +70,21 @@ def svg_language_bar(p: dict) -> str:
             f'{"".join(legend)}</svg>')
 
 
-def svg_system(projects: list[dict], edges: list[dict]) -> str:
+def svg_system(projects: list[Project], edges: list[Edge]) -> str:
     W, H = 1200, 1000
-    order = sorted(projects, key=lambda p: (p["kind"], p["name"]))
+    def by_kind_name(p: Project) -> tuple[str, str]:
+        return (p["kind"], p["name"])
+
+    order = sorted(projects, key=by_kind_name)
     n = len(order)
     cx, cy, r = W / 2, H / 2, min(W, H) / 2 - 150
-    pos = {}
+    pos: dict[str, tuple[float, float, float]] = {}
     for i, p in enumerate(order):
         a = 2 * math.pi * i / max(n, 1) - math.pi / 2
         pos[p["name"]] = (cx + r * math.cos(a), cy + r * math.sin(a), a)
     kind = {p["name"]: p["kind"] for p in projects}
     out = [f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {W} {H}" width="{W}" height="{H}" font-family="-apple-system,Helvetica,Arial,sans-serif">',
-           '<defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">'
+           '<defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">' +
            '<path d="M0 0L10 5L0 10z" fill="#94a3b8"/></marker></defs>',
            f'<rect width="{W}" height="{H}" fill="#0f172a" rx="16"/>']
     maxw = max((e["weight"] for e in edges), default=1)
@@ -84,15 +97,15 @@ def svg_system(projects: list[dict], edges: list[dict]) -> str:
         d = math.hypot(dx, dy) or 1
         x1, y1, x2, y2 = x1 + dx / d * 14, y1 + dy / d * 14, x2 - dx / d * 18, y2 - dy / d * 18
         op = 0.25 + 0.6 * e["weight"] / maxw
-        out.append(f'<path class="edge" data-from="{html.escape(e["from"])}" data-to="{html.escape(e["to"])}" data-w="{e["weight"]}" '
-                   f'd="M{x1:.0f} {y1:.0f} Q{cx:.0f} {cy:.0f} {x2:.0f} {y2:.0f}" fill="none" stroke="#94a3b8" stroke-opacity="{op:.2f}" '
+        out.append(f'<path class="edge" data-from="{html.escape(e["from"])}" data-to="{html.escape(e["to"])}" data-w="{e["weight"]}" ' +
+                   f'd="M{x1:.0f} {y1:.0f} Q{cx:.0f} {cy:.0f} {x2:.0f} {y2:.0f}" fill="none" stroke="#94a3b8" stroke-opacity="{op:.2f}" ' +
                    f'stroke-width="{1 + 2 * e["weight"] / maxw:.1f}" marker-end="url(#a)"/>')
     for name, (x, y, a) in pos.items():
         col = KIND_COLOR[kind[name]]
         anchor = "start" if math.cos(a) >= 0 else "end"
         tx = x + (20 if anchor == "start" else -20)
-        out.append(f'<a href="projects/{html.escape(name)}.html"><g class="node" data-name="{html.escape(name)}" data-kind="{kind[name]}" style="cursor:pointer">'
-                   f'<circle cx="{x:.0f}" cy="{y:.0f}" r="11" fill="{col}" stroke="#fff" stroke-width="1.5"/>'
+        out.append(f'<a href="projects/{html.escape(name)}.html"><g class="node" data-name="{html.escape(name)}" data-kind="{kind[name]}" style="cursor:pointer">' +
+                   f'<circle cx="{x:.0f}" cy="{y:.0f}" r="11" fill="{col}" stroke="#fff" stroke-width="1.5"/>' +
                    f'<text x="{tx:.0f}" y="{y + 4:.0f}" text-anchor="{anchor}" font-size="13" fill="#e2e8f0">{html.escape(name)}</text></g></a>')
     for i, (k, c) in enumerate(KIND_COLOR.items()):
         out.append(f'<circle cx="30" cy="{30 + i * 22}" r="6" fill="{c}"/><text x="44" y="{34 + i * 22}" font-size="12" fill="#cbd5e1">{KIND_LABEL[k]}</text>')
@@ -100,44 +113,48 @@ def svg_system(projects: list[dict], edges: list[dict]) -> str:
     return "\n".join(out)
 
 
-def svg_ego(p: dict, edges: list[dict], kinds: dict, limit: int = 12) -> str:
+def neg_weight(e: Edge) -> int:
+    return -e["weight"]
+
+
+def svg_ego(p: Project, edges: list[Edge], kinds: dict[str, str], limit: int = 12) -> str:
     """Neighbourhood graph of one project: referenced-by on the left, references on the right."""
     n = p["name"]
-    outs = sorted((e for e in edges if e["from"] == n), key=lambda e: -e["weight"])[:limit]
-    ins = sorted((e for e in edges if e["to"] == n), key=lambda e: -e["weight"])[:limit]
+    outs = sorted((e for e in edges if e["from"] == n), key=neg_weight)[:limit]
+    ins = sorted((e for e in edges if e["to"] == n), key=neg_weight)[:limit]
     if not outs and not ins:
         return ""
     rows = max(len(outs), len(ins), 1)
     W, H = 900, 50 + rows * 34
     cy = H / 2
     out = [f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {W} {H}" width="{W}" height="{H}" font-family="-apple-system,Helvetica,Arial,sans-serif">',
-           '<defs><marker id="arr-ego" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">'
+           '<defs><marker id="arr-ego" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">' +
            '<path d="M0 0L10 5L0 10z" fill="#94a3b8"/></marker></defs>', f'<rect width="{W}" height="{H}" fill="#0f172a" rx="14"/>',
            f'<text x="20" y="22" font-size="12" fill="#94a3b8">referenced by</text><text x="{W - 20}" y="22" font-size="12" fill="#94a3b8" text-anchor="end">mentions / depends on</text>']
 
-    def col(items, x, side):
+    def col(items: list[Edge], x: int, side: str) -> None:
         for i, e in enumerate(items):
             other = e["from"] if side == "l" else e["to"]
             y = 50 + i * 34 + (rows - len(items)) * 17
             x1, x2 = (x + 230, 350) if side == "l" else (550, x)
-            out.append(f'<path d="M{x1} {y} C{(x1 + x2) / 2} {y} {(x1 + x2) / 2} {cy} {x2} {cy}" fill="none" stroke="#94a3b8" '
+            out.append(f'<path d="M{x1} {y} C{(x1 + x2) / 2} {y} {(x1 + x2) / 2} {cy} {x2} {cy}" fill="none" stroke="#94a3b8" ' +
                        f'stroke-opacity=".6" stroke-width="{1 + min(e["weight"], 8) / 3:.1f}"' + (' marker-end="url(#arr-ego)"' if side == "r" else "") + "/>")
             c = KIND_COLOR.get(kinds.get(other, "other"), "#64748b")
-            out.append(f'<a href="{html.escape(other)}.html"><rect x="{x}" y="{y - 13}" width="230" height="26" rx="6" fill="{c}33" stroke="{c}"/>'
+            out.append(f'<a href="{html.escape(other)}.html"><rect x="{x}" y="{y - 13}" width="230" height="26" rx="6" fill="{c}33" stroke="{c}"/>' +
                        f'<text x="{x + 115}" y="{y + 4}" font-size="12" fill="#e2e8f0" text-anchor="middle">{html.escape(other[:34])} ×{e["weight"]}</text></a>')
     col(ins, 20, "l")
     col(outs, W - 250, "r")
     c = KIND_COLOR[p["kind"]]
-    out.append(f'<rect x="350" y="{cy - 20}" width="200" height="40" rx="10" fill="{c}" stroke="#fff"/>'
+    out.append(f'<rect x="350" y="{cy - 20}" width="200" height="40" rx="10" fill="{c}" stroke="#fff"/>' +
                f'<text x="450" y="{cy + 5}" font-size="13" font-weight="700" fill="#fff" text-anchor="middle">{html.escape(n[:28])}</text>')
     out.append("</svg>")
     return "\n".join(out)
 
 
 # ------------------------------------------------------------------ Mermaid
-def mermaid_system(projects: list[dict], edges: list[dict], max_edges: int = 90) -> str:
+def mermaid_system(projects: list[Project], edges: list[Edge], max_edges: int = 90) -> str:
     lines = ["flowchart LR"]
-    by_kind = defaultdict(list)
+    by_kind: defaultdict[str, list[Project]] = defaultdict(list)
     for p in projects:
         by_kind[p["kind"]].append(p)
     for k, ps in by_kind.items():
@@ -145,7 +162,7 @@ def mermaid_system(projects: list[dict], edges: list[dict], max_edges: int = 90)
         for p in ps:
             lines.append(f'    {mid(p["name"])}["{esc_label(p["name"])}"]')
         lines.append("  end")
-    for e in sorted(edges, key=lambda e: -e["weight"])[:max_edges]:
+    for e in sorted(edges, key=neg_weight)[:max_edges]:
         lines.append(f'  {mid(e["from"])} --> {mid(e["to"])}')
     for k, c in KIND_COLOR.items():
         if k in by_kind:
@@ -153,17 +170,17 @@ def mermaid_system(projects: list[dict], edges: list[dict], max_edges: int = 90)
     return "\n".join(lines)
 
 
-def mermaid_flow(p: dict) -> str:
+def mermaid_flow(p: Project) -> str:
     lc = p["layer_counts"]
     present = [l for l in LAYER_ORDER if lc.get(l)]
     if not present and not p["endpoints"] and not p["topics"]:
         return ""
-    L = ["flowchart LR"]
+    L: list[str] = ["flowchart LR"]
     if p["endpoints"]:
         L.append(f'  client(["HTTP clients"]) --> api["REST API ({len(p["endpoints"])} operations)"]')
     if p["topics"]:
         L.append(f'  bus(["Kafka: {esc_label(", ".join(p["topics"][:3]))}"]) --> listen["Listeners"]')
-    prev = []
+    prev: list[str] = []
     if p["endpoints"]:
         prev.append("api")
     if p["topics"]:
@@ -187,12 +204,12 @@ def mermaid_flow(p: dict) -> str:
     return "\n".join(L)
 
 
-def mermaid_classes(p: dict) -> str:
+def mermaid_classes(p: Project) -> str:
     cs = [c for c in concepts(p, 40) if c["fields"]][:10]
     if not cs:
         return ""
     names = {c["name"] for c in cs}
-    L = ["classDiagram"]
+    L: list[str] = ["classDiagram"]
     for c in cs:
         L.append(f'  class {mid(c["name"])} {{')
         for n, t in c["fields"][:8]:
@@ -201,17 +218,18 @@ def mermaid_classes(p: dict) -> str:
         L.append("  }")
     for c in cs:
         for n, t in c["fields"]:
-            for ref in re.findall(r"[A-Z]\w+", t):
+            refs: list[str] = re.findall(r"[A-Z]\w+", t)
+            for ref in refs:
                 if ref in names and ref != c["name"]:
                     L.append(f"  {mid(c['name'])} --> {mid(ref)} : {n}")
     return "\n".join(L)
 
 
-def mermaid_packages(p: dict) -> str:
+def mermaid_packages(p: Project) -> str:
     if not p["packages"]:
         return ""
     root = p["root_package"] or "root"
-    L = ["flowchart TB", f'  root["{esc_label(root)}"]']
+    L: list[str] = ["flowchart TB", f'  root["{esc_label(root)}"]']
     for k, v in list(p["packages"].items())[:20]:
         L.append(f'  root --> {mid("p_" + k)}["{esc_label(k)} ({v} files)"]')
     return "\n".join(L)
@@ -222,8 +240,8 @@ def fence(kind: str, body: str) -> str:
     return f"```{kind}\n{body}\n```\n" if body else ""
 
 
-def explain(p: dict) -> str:
-    kinds = {"app": "an application/service", "infra": "an infrastructure repository", "docs": "a documentation repository",
+def explain(p: Project) -> str:
+    kinds: dict[str, str] = {"app": "an application/service", "infra": "an infrastructure repository", "docs": "a documentation repository",
              "test": "a test-automation project", "tooling": "a tooling/template project", "other": "a project"}
     main_lang = next(iter(p["languages"]), None)
     bits = [f"**{p['name']}** is {kinds[p['kind']]}"]
@@ -251,7 +269,7 @@ def explain(p: dict) -> str:
     return " ".join(bits)
 
 
-def project_md(p: dict, edges: list[dict]) -> str:
+def project_md(p: Project, edges: list[Edge]) -> str:
     n = p["name"]
     m = p["meta"]
     out = [f"# {n}\n", f"> {m.get('description') or m.get('readme_summary') or 'No description found.'}\n", explain(p) + "\n"]
@@ -261,17 +279,20 @@ def project_md(p: dict, edges: list[dict]) -> str:
     out.append(f"| Kind | {KIND_LABEL[p['kind']]} |")
     out.append(f"| Path | `{p['path']}` |")
     out.append(f"| Tooling | {', '.join(p['tags']) or '-'} |")
-    if m.get("artifact"):
-        out.append(f"| Maven artifact | `{m.get('group', '')}:{m['artifact']}` |")
+    artifact = m.get("artifact")
+    if artifact:
+        out.append(f"| Maven artifact | `{m.get('group', '')}:{artifact}` |")
     if p["root_package"]:
         out.append(f"| Base package | `{p['root_package']}` |")
     out.append(f"| Classes found | {len(p['classes'])} |\n")
     if p["notable_deps"]:
         out.append("## Technology\n\n" + ", ".join(p["notable_deps"]) + "\n")
-    if m.get("uses"):
-        out.append("## Libraries used\n\n" + ", ".join(f"`{u}`" for u in m["uses"]) + "\n")
-    if m.get("vision"):
-        out.append("## Vision\n\n> " + m["vision"] + "\n")
+    uses = m.get("uses")
+    if uses:
+        out.append("## Libraries used\n\n" + ", ".join(f"`{u}`" for u in uses) + "\n")
+    vision = m.get("vision")
+    if vision:
+        out.append("## Vision\n\n> " + vision + "\n")
     if p.get("modules"):
         out.append(f"## Modules\n\n{len(p['modules'])} module(s) / file(s).\n")
         out.append("| Module | File | Public symbols | Description |\n|---|---|---:|---|")
@@ -292,10 +313,11 @@ def project_md(p: dict, edges: list[dict]) -> str:
     if p.get("tests") or p.get("test_files"):
         out.append(f"## Tests\n\n{p['tests']} test assertion(s)/case(s) in {len(p['test_files'])} test file(s): "
                    + ", ".join(f"`{f}`" for f in p["test_files"][:10]) + "\n")
-    if p.get("releases"):
-        out.append("## Recent releases\n\n" + "\n".join(f"- {r}" for r in p["releases"]) + "\n")
+    releases = m.get("releases")
+    if releases:
+        out.append("## Recent releases\n\n" + "\n".join(f"- {r}" for r in releases) + "\n")
     if p.get("org_notes"):
-        out.append(f"## Org notes\n\n{p['org_note_count']} org file(s); {p['org_open']} open TODO item(s) overall"
+        out.append(f"## Org notes\n\n{p['org_note_count']} org file(s); {p['org_open']} open TODO item(s) overall" +
                    f" (top {len(p['org_notes'])} files by open items shown).\n")
         out.append("| Note | File | Open | Done |\n|---|---|---:|---:|")
         for n in sorted(p["org_notes"], key=lambda n: -n["open"])[:40]:
@@ -345,13 +367,14 @@ def project_md(p: dict, edges: list[dict]) -> str:
             out.append("**Referenced by**\n")
             out += [f"- [{e['from']}]({e['from']}.md) — {e['weight']} reference(s)" for e in incoming]
             out.append("")
-    if m.get("readme_headings"):
-        out.append("## README outline\n\n" + "\n".join(f"- {h}" for h in m["readme_headings"]) + "\n")
+    headings = m.get("readme_headings")
+    if headings:
+        out.append("## README outline\n\n" + "\n".join(f"- {h}" for h in headings) + "\n")
     out.append("[← Back to index](../index.md)\n")
     return "\n".join(out)
 
 
-def index_md(projects, edges, terms, has_video) -> str:
+def index_md(projects: list[Project], _edges: list[Edge], _terms: Terms, has_video: bool) -> str:
     total_loc = sum(loc_total(p) for p in projects)
     out = ["# Work Atlas\n", f"_Generated {datetime.now():%Y-%m-%d %H:%M}_ — {len(projects)} projects, {total_loc:,} lines of code.\n",
            "![System map](assets/system-map.svg)\n"]
@@ -366,12 +389,12 @@ def index_md(projects, edges, terms, has_video) -> str:
     return "\n".join(out) + "\n"
 
 
-def system_md(projects, edges) -> str:
-    out = ["# System map\n", "How the projects reference each other, found by scanning READMEs, manifests, configs, workflows and "
+def system_md(projects: list[Project], edges: list[Edge]) -> str:
+    out = ["# System map\n", "How the projects reference each other, found by scanning READMEs, manifests, configs, workflows and " +
            "infrastructure files for other project names. A reference is a hint, not a guaranteed runtime dependency.\n",
            "![System map](assets/system-map.svg)\n", "## Mermaid version\n", fence("mermaid", mermaid_system(projects, edges))]
     out.append("## References\n\n| From | To | Count | Evidence |\n|---|---|---:|---|")
-    for e in sorted(edges, key=lambda e: -e["weight"]):
+    for e in sorted(edges, key=neg_weight):
         out.append(f"| [{e['from']}](projects/{e['from']}.md) | [{e['to']}](projects/{e['to']}.md) | {e['weight']} | `{e['evidence'][0]}` |")
     out.append("\n## Projects by kind\n")
     for k in KIND_LABEL:
@@ -383,10 +406,10 @@ def system_md(projects, edges) -> str:
     return "\n".join(out)
 
 
-def domain_md(projects, terms) -> str:
+def domain_md(projects: list[Project], terms: Terms) -> str:
     top = sorted(terms.items(), key=lambda kv: -kv[1]["score"])[:40]
     out = ["# Domain explanation\n",
-           "Derived from class, entity and enum names across all projects. The most frequent business words hint at what "
+           "Derived from class, entity and enum names across all projects. The most frequent business words hint at what " +
            "the systems are about.\n"]
     if top:
         out.append("**Dominant vocabulary:** " + ", ".join(f"**{t}**" for t, _ in top[:15]) + ".\n")
@@ -411,8 +434,8 @@ def domain_md(projects, terms) -> str:
     return "\n".join(out) + "\n"
 
 
-def glossary_md(projects, terms) -> str:
-    entries: dict[str, list] = defaultdict(list)
+def glossary_md(projects: list[Project], terms: Terms) -> str:
+    entries: defaultdict[str, list[tuple[str, ClassInfo]]] = defaultdict(list)
     for p in projects:
         for c in concepts(p, 200):
             entries[c["name"]].append((p["name"], c))
@@ -438,7 +461,7 @@ def glossary_md(projects, terms) -> str:
 
 
 # ------------------------------------------------------------------ Deep sections
-def _tbl(head: list[str], rows: list[list], limit: int = 100) -> list[str]:
+def _tbl(head: list[str], rows: Sequence[Sequence[object]], limit: int = 100) -> list[str]:
     out = ["| " + " | ".join(head) + " |", "|" + "---|" * len(head)]
     for r in rows[:limit]:
         out.append("| " + " | ".join(str(c).replace("|", "/").replace("\n", " ") for c in r) + " |")
@@ -446,7 +469,7 @@ def _tbl(head: list[str], rows: list[list], limit: int = 100) -> list[str]:
     return out
 
 
-def mermaid_components(p: dict, limit: int = 45) -> str:
+def mermaid_components(p: Project, limit: int = 45) -> str:
     comps = p.get("architecture", {}).get("components", {})
     edges = comps.get("edges", [])[:limit]
     if not edges:
@@ -464,7 +487,7 @@ def mermaid_components(p: dict, limit: int = 45) -> str:
     return "\n".join(L)
 
 
-def mermaid_inheritance(p: dict, limit: int = 40) -> str:
+def mermaid_inheritance(p: Project, limit: int = 40) -> str:
     names = {c["name"] for c in p["classes"]}
     pairs = [(s, c["name"]) for c in p["classes"] for s in c.get("supers", []) if s in names and s != c["name"]]
     if not pairs:
@@ -486,7 +509,7 @@ def mermaid_inheritance(p: dict, limit: int = 40) -> str:
     return "\n".join(L)
 
 
-def deep_sections(p: dict) -> list[str]:
+def deep_sections(p: Project) -> list[str]:
     out: list[str] = []
     arch = p.get("architecture", {})
     if arch.get("styles"):
@@ -519,8 +542,8 @@ def deep_sections(p: dict) -> list[str]:
     ops = [c for c in p["classes"] if c.get("methods") and c["layer"] in ("entry", "service", "rules", "persistence")]
     if ops:
         out.append("## Key operations\n\nPublic functions of entry points, services, rules and repositories.\n")
-        rows = [[f"`{c['name']}`", c["layer"], ", ".join(f"`{m}`" + (f" — {d}" if d else "") for m, d in c["methods"][:6])] for c in
-                sorted(ops, key=lambda c: -len(c["methods"]))]
+        rows = [[f"`{c['name']}`", c["layer"], ", ".join(f"`{m}`" + (f" — {d}" if d else "") for m, d in c.get("methods", [])[:6])] for c in
+                sorted(ops, key=lambda c: -len(c.get("methods", [])))]
         out += _tbl(["Class", "Layer", "Operations"], rows, 25)
     deps = p.get("dependencies", [])
     if deps:
@@ -549,17 +572,22 @@ def deep_sections(p: dict) -> list[str]:
     rt = p.get("runtime", {})
     if rt:
         out.append("## Delivery & runtime\n")
-        if rt.get("workflows"):
+        workflows = rt.get("workflows")
+        if workflows:
             out += _tbl(["Workflow", "Triggers", "Jobs", "Reusable workflows / actions"],
-                        [[w["name"], ", ".join(w["triggers"]) or "-", ", ".join(w["jobs"]) or "-", ", ".join(f"`{u}`" for u in w["uses"][:4])] for w in rt["workflows"]], 30)
-        if rt.get("docker"):
-            out += _tbl(["Dockerfile", "Base image(s)", "Ports", "Entry"], [[f"`{d['file']}`", ", ".join(f"`{f}`" for f in d["from"]), ", ".join(d["expose"]) or "-", f"`{d['entry']}`" if d["entry"] else "-"] for d in rt["docker"]])
-        if rt.get("helm"):
-            out += _tbl(["Helm chart", "Version", "Sub-charts"], [[h["name"], h["version"], ", ".join(h["deps"]) or "-"] for h in rt["helm"]])
-        if rt.get("terraform"):
-            out.append("**Terraform:** " + ", ".join(f"`{k}` ×{v}" for k, v in rt["terraform"].items()) + "\n")
-        if rt.get("kubernetes"):
-            out.append("**Kubernetes manifests:** " + ", ".join(f"`{k}` ×{v}" for k, v in rt["kubernetes"].items()) + "\n")
+                        [[w["name"], ", ".join(w["triggers"]) or "-", ", ".join(w["jobs"]) or "-", ", ".join(f"`{u}`" for u in w["uses"][:4])] for w in workflows], 30)
+        docker = rt.get("docker")
+        if docker:
+            out += _tbl(["Dockerfile", "Base image(s)", "Ports", "Entry"], [[f"`{d['file']}`", ", ".join(f"`{f}`" for f in d["from"]), ", ".join(d["expose"]) or "-", f"`{d['entry']}`" if d["entry"] else "-"] for d in docker])
+        helm = rt.get("helm")
+        if helm:
+            out += _tbl(["Helm chart", "Version", "Sub-charts"], [[h["name"], h["version"], ", ".join(h["deps"]) or "-"] for h in helm])
+        terraform = rt.get("terraform")
+        if terraform:
+            out.append("**Terraform:** " + ", ".join(f"`{k}` ×{v}" for k, v in terraform.items()) + "\n")
+        kubernetes = rt.get("kubernetes")
+        if kubernetes:
+            out.append("**Kubernetes manifests:** " + ", ".join(f"`{k}` ×{v}" for k, v in kubernetes.items()) + "\n")
     if p.get("decisions"):
         out.append("## Architecture decisions\n")
         out += _tbl(["Decision", "Status", "File"], [[d["title"], d["status"] or "-", f"`{d['file']}`"] for d in p["decisions"]])
@@ -572,7 +600,7 @@ def deep_sections(p: dict) -> list[str]:
     return out
 
 
-def architecture_md(projects, ins) -> str:
+def architecture_md(projects: list[Project], ins: Insights) -> str:
     out = ["# Architecture & dependencies\n", "Cross-project view derived from import graphs, manifests, configuration and naming conventions. Heuristic, not runtime-verified.\n"]
     out.append("## Architecture styles\n")
     out += _tbl(["Project", "Detected styles", "Components", "Cycles"],
@@ -607,11 +635,11 @@ def architecture_md(projects, ins) -> str:
     return "\n".join(out) + "\n"
 
 
-def concept_graph_mermaid(ins, limit: int = 45) -> str:
+def concept_graph_mermaid(ins: Insights, limit: int = 45) -> str:
     edges = ins["concept_edges"]
     if not edges:
         return ""
-    deg = Counter()
+    deg: Counter[str] = Counter()
     for a, b, _ in edges:
         deg[a] += 1
         deg[b] += 1
@@ -626,8 +654,8 @@ def concept_graph_mermaid(ins, limit: int = 45) -> str:
     return "\n".join(L[:120])
 
 
-def domain_extra_md(projects, ins) -> str:
-    out = []
+def domain_extra_md(_projects: list[Project], ins: Insights) -> str:
+    out: list[str] = []
     cg = concept_graph_mermaid(ins)
     if cg:
         out.append("\n## Concept map\n\nMost connected domain types across all projects: solid arrows are *has-a* (field types), dotted arrows inheritance.\n")
@@ -639,8 +667,8 @@ def domain_extra_md(projects, ins) -> str:
     return "\n".join(out) + "\n"
 
 
-def glossary_extra_md(ins) -> str:
-    out = []
+def glossary_extra_md(ins: Insights) -> str:
+    out: list[str] = []
     if ins["acronyms"]:
         out.append("\n## Acronyms\n")
         out += _tbl(["Acronym", "Meaning", "Seen in"], [[f"**{k}**", v["expansions"].most_common(1)[0][0], ", ".join(sorted(v["projects"])[:4])] for k, v in sorted(ins["acronyms"].items())], 300)
@@ -756,9 +784,10 @@ def ensure_mermaid(out: Path) -> bool:
         if not cache.exists() or cache.stat().st_size < 100_000:
             import urllib.request
             cache.parent.mkdir(parents=True, exist_ok=True)
-            with urllib.request.urlopen(MERMAID_URL, timeout=30) as r:
-                cache.write_bytes(r.read())
-        shutil.copyfile(cache, dest)
+            with urllib.request.urlopen(MERMAID_URL, timeout=30) as r:  # pyright: ignore[reportAny]
+                data: bytes = r.read()  # pyright: ignore[reportAny]
+                _ = cache.write_bytes(data)
+        _ = shutil.copyfile(cache, dest)
         return True
     except Exception as ex:  # offline: fall back to CDN
         print(f"  (could not fetch mermaid for offline use: {ex}; using CDN)")
@@ -767,22 +796,26 @@ def ensure_mermaid(out: Path) -> bool:
 
 def inline_svgs(h: str, out: Path) -> str:
     """Inline relation/system-map SVGs so their nodes are clickable and filterable."""
-    def sub(m):
+    def sub(m: Match[str]) -> str:
         f = out / "assets" / f"{m.group(1)}.svg"
         return f.read_text() if f.exists() else m.group(0)
     return re.sub(r'<img src="(?:\.\./)?assets/((?:system-map|[^"/]+-relations))\.svg"[^>]*>', sub, h)
+
+
+def href_sub(m: Match[str]) -> str:
+    return f'href="{m.group(1)}.html{m.group(2) or ""}"'
 
 
 def md_to_html_fragment(md: str) -> str:
     r = subprocess.run(["pandoc", "-f", "gfm", "-t", "html5", "--no-highlight"], input=md, capture_output=True, text=True, check=True)
     h = r.stdout
     h = re.sub(r'<pre class="mermaid"><code>(.*?)</code></pre>', r'<pre class="mermaid">\1</pre>', h, flags=re.S)
-    h = re.sub(r'href="([^":#]+)\.md(#[^"]*)?"', lambda m: f'href="{m.group(1)}.html{m.group(2) or ""}"', h)
+    h = re.sub(r'href="([^":#]+)\.md(#[^"]*)?"', href_sub, h)
     return h
 
 
-def nav_html(projects, prefix: str, current: str) -> str:
-    def a(href, label):
+def nav_html(projects: list[Project], prefix: str, current: str) -> str:
+    def a(href: str, label: str) -> str:
         cls = ' class="on"' if href == current else ""
         return f'<a{cls} href="{prefix}{href}">{html.escape(label)}</a>'
     parts = ['<div class="brand">🗺 Work Atlas</div>', '<input id="navq" type="search" placeholder="Search everything (press /)">', '<div id="sres"></div>', "<h2>Overview</h2>", a("index.html", "Home"), a("system.html", "System map"),
@@ -795,21 +828,21 @@ def nav_html(projects, prefix: str, current: str) -> str:
     return "".join(parts)
 
 
-def write_page(out: Path, rel: str, md: str, title: str, projects, local_mermaid: bool = False) -> None:
+def write_page(out: Path, rel: str, md: str, title: str, projects: list[Project], local_mermaid: bool = False) -> None:
     md_path = out / rel
     md_path.parent.mkdir(parents=True, exist_ok=True)
-    md_path.write_text(md)
+    _ = md_path.write_text(md)
     prefix = "../" * rel.count("/")
     mer = (MERMAID_LOCAL if local_mermaid else MERMAID_CDN).format(prefix=prefix)
     body = inline_svgs(md_to_html_fragment(md), out)
     page = SHELL.format(title=html.escape(title), css=CSS, js=JS, prefix=prefix, mermaid=mer,
                         nav=nav_html(projects, prefix, rel[:-3] + ".html"), body=body)
-    md_path.with_suffix(".html").write_text(page)
+    _ = md_path.with_suffix(".html").write_text(page)
 
 
-def search_index(projects, terms) -> list:
+def search_index(projects: list[Project], terms: Terms) -> list[list[str]]:
     """Entries: [type, title, searchable detail, url relative to site root]."""
-    idx = []
+    idx: list[list[str]] = []
     for p in projects:
         n, u = p["name"], f"projects/{p['name']}.html"
         idx.append(["project", n, (p["meta"].get("description") or p["meta"].get("readme_summary") or "") + " " + " ".join(p["tags"]), u])
@@ -846,34 +879,38 @@ def search_index(projects, terms) -> list:
     return idx
 
 
-def render_all(projects, edges, terms, out: Path, has_video: bool, ins: dict | None = None, jobs: int = 4) -> None:
+def render_all(projects: list[Project], edges: list[Edge], terms: Terms, out: Path, has_video: bool, ins: Insights | None = None, jobs: int = 4) -> None:
     import json
     pages: list[tuple[str, str, str]] = []
     from .deep import insights
-    ins = ins or insights(projects)
+    ins_: Insights = ins or insights(projects)
     (out / "assets").mkdir(parents=True, exist_ok=True)
     (out / "diagrams").mkdir(exist_ok=True)
     local = ensure_mermaid(out)
-    (out / "search-index.js").write_text("window.ATLAS_INDEX=" + json.dumps(search_index(projects, terms), ensure_ascii=False) + ";")
+    _ = (out / "search-index.js").write_text("window.ATLAS_INDEX=" + json.dumps(search_index(projects, terms), ensure_ascii=False) + ";")
     kinds = {p["name"]: p["kind"] for p in projects}
-    (out / "assets" / "system-map.svg").write_text(svg_system(projects, edges))
-    (out / "diagrams" / "system.mmd").write_text(mermaid_system(projects, edges))
+    _ = (out / "assets" / "system-map.svg").write_text(svg_system(projects, edges))
+    _ = (out / "diagrams" / "system.mmd").write_text(mermaid_system(projects, edges))
     for p in projects:
-        (out / "assets" / f"{p['name']}-languages.svg").write_text(svg_language_bar(p))
+        _ = (out / "assets" / f"{p['name']}-languages.svg").write_text(svg_language_bar(p))
         ego = svg_ego(p, edges, kinds)
         if ego:
-            (out / "assets" / f"{p['name']}-relations.svg").write_text(ego)
-        for kind, fn in (("flow", mermaid_flow), ("classes", mermaid_classes), ("packages", mermaid_packages)):
+            _ = (out / "assets" / f"{p['name']}-relations.svg").write_text(ego)
+        fns: list[tuple[str, Callable[[Project], str]]] = [("flow", mermaid_flow), ("classes", mermaid_classes), ("packages", mermaid_packages)]
+        for kind, fn in fns:
             body = fn(p)
             if body:
-                (out / "diagrams" / f"{p['name']}-{kind}.mmd").write_text(body + "\n")
+                _ = (out / "diagrams" / f"{p['name']}-{kind}.mmd").write_text(body + "\n")
         pages.append((f"projects/{p['name']}.md", project_md(p, edges), p["name"]))
     pages.append(("index.md", index_md(projects, edges, terms, has_video), "Home"))
     pages.append(("system.md", system_md(projects, edges), "System map"))
-    pages.append(("domain.md", domain_md(projects, terms) + domain_extra_md(projects, ins), "Domain"))
-    pages.append(("glossary.md", glossary_md(projects, terms) + glossary_extra_md(ins), "Glossary"))
-    pages.append(("architecture.md", architecture_md(projects, ins), "Architecture"))
+    pages.append(("domain.md", domain_md(projects, terms) + domain_extra_md(projects, ins_), "Domain"))
+    pages.append(("glossary.md", glossary_md(projects, terms) + glossary_extra_md(ins_), "Glossary"))
+    pages.append(("architecture.md", architecture_md(projects, ins_), "Architecture"))
     # pandoc runs as a subprocess per page, so threads give a real speed-up; the system map SVG must exist first (inlined into pages)
     from concurrent.futures import ThreadPoolExecutor
     with ThreadPoolExecutor(max_workers=max(1, jobs)) as ex:
-        list(ex.map(lambda a: write_page(out, a[0], a[1], a[2], projects, local), pages))
+        def write(a: tuple[str, str, str]) -> None:
+            write_page(out, a[0], a[1], a[2], projects, local)
+
+        _ = list(ex.map(write, pages))

@@ -1,0 +1,22 @@
+[project]
+name = "work-atlas"
+version = "0.2.0"
+description = "Scan project directories and generate documentation, architecture and domain maps, diagrams, glossary and videos."
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = []
+
+[project.scripts]
+work-atlas = "workatlas.cli:main"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["workatlas"]
+
+[tool.basedpyright]
+include = ["workatlas", "tests"]
+pythonVersion = "3.12"
+typeCheckingMode = "recommended"
