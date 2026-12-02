@@ -5,7 +5,7 @@
 
 # Maintainer: Josep Bigorra <jjbigorra@gmail.com>
 pkgname=mimir
-pkgver=0.7.0
+pkgver=0.7.1
 pkgrel=1
 pkgdesc="Generate architecture, domain and dependency documentation from a directory of projects"
 arch=('x86_64' 'aarch64')

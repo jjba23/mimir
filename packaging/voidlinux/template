@@ -14,7 +14,7 @@
 # release names exists: `xgensum -i mimir' fills it from GitHub's
 # immutable tag archive.
 pkgname=mimir
-version=0.7.0
+version=0.7.1
 revision=1
 build_style=cargo
 hostmakedepends="cargo"

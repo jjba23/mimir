@@ -4,6 +4,12 @@
 All notable changes to Mimir.  Changes are listed per release, and within
 each release under what was added, changed or verified.
 
+* v0.7.1 (2026-12-02)
+
+** Changed
+
+- Builds against Guix master at ecbebf72; nothing else changed.
+
 * v0.7.0 (2026-11-30)
 
 *** Added

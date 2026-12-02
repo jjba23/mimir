@@ -16,7 +16,7 @@
 #
 
 Name:           mimir
-Version:        0.7.0
+Version:        0.7.1
 Release:        0
 Summary:        Generate architecture, domain and dependency documentation from projects
 License:        MIT
@@ -77,6 +77,8 @@ scripts/install.sh --prefix /usr --destdir %{buildroot} --no-build
 %{_bindir}/mimir
 
 %changelog
+* Wed Dec 02 2026 Josep Bigorra <jjbigorra@gmail.com> - 0.7.1
+- Builds against Guix master at ecbebf72; nothing else changed.
 * Mon Nov 30 2026 Josep Bigorra <jjbigorra@gmail.com> - 0.7.0
 - Rust, Markdown and Org scanners: Cargo workspaces and source types, document structure and glossary definitions, terminology now explained where it is used, and optional model-assisted notes via --llm (off by default, cached, labelled, never fatal). The full list is in NEWS.org.
 * Mon Nov 30 2026 Josep Bigorra <jjbigorra@gmail.com> - 0.6.0
