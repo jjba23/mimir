@@ -16,7 +16,7 @@
 #
 
 Name:           mimir
-Version:        0.7.1
+Version:        0.7.2
 Release:        0
 Summary:        Generate architecture, domain and dependency documentation from projects
 License:        MIT
@@ -77,6 +77,8 @@ scripts/install.sh --prefix /usr --destdir %{buildroot} --no-build
 %{_bindir}/mimir
 
 %changelog
+* Mon Dec 07 2026 Josep Bigorra <jjbigorra@gmail.com> - 0.7.2
+- Pin Guix master, and relock the flake inputs.
 * Wed Dec 02 2026 Josep Bigorra <jjbigorra@gmail.com> - 0.7.1
 - Builds against Guix master at ecbebf72; nothing else changed.
 * Mon Nov 30 2026 Josep Bigorra <jjbigorra@gmail.com> - 0.7.0

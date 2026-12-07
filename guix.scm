@@ -17,7 +17,7 @@
 (define-public mimir
   (package
     (name "mimir")
-    (version "0.7.1")
+    (version "0.7.2")
     (source
      (local-file %source-dir
                  #:recursive? #t

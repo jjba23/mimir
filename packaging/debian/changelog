@@ -1,3 +1,9 @@
+mimir (0.7.2-1) unstable; urgency=medium
+
+  * Pin Guix master, and relock the flake inputs.
+
+ -- Josep Bigorra <jjbigorra@gmail.com>  Mon, 07 Dec 2026 17:49:31 +0100
+
 mimir (0.7.1-1) unstable; urgency=medium
 
   * Builds against Guix master at ecbebf72; nothing else changed.
